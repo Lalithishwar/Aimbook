@@ -45,12 +45,14 @@ import {
 } from '../firebase/authHelper';
 import {
   getCurrentNotificationPermission,
+  isNativePushCompiled,
   listenForNativePushEvents,
   requestNotificationPermissionAndToken,
   sendRoomPushAlert,
   showBrowserNotification,
   syncExistingPushToken,
   type PushRegistrationResult,
+  type PushSendOutcome,
 } from '../firebase/notifications';
 import { SEED_ANNOUNCEMENTS, SEED_QUESTIONS } from '../data/seedData';
 import { DEFAULT_AVATAR, isValidAvatarUrl } from '../utils/profileAvatars';
@@ -685,6 +687,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!currentUid) return;
+    const nativePushCompiled = isNativePushCompiled();
     const stopNativePush = listenForNativePushEvents({
       onToken: (token) => {
         void saveDevicePushToken(currentUid, token);
@@ -692,12 +695,18 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       onForegroundNotification: (title, body) => {
         triggerTopAlert(title, body, true);
       },
+      onReady: () => {
+        // Call register() only after listeners are attached so cached tokens are never missed.
+        void syncExistingPushToken();
+      },
     });
-    void syncExistingPushToken().then((webToken) => {
-      if (webToken) {
-        void saveDevicePushToken(currentUid, webToken);
-      }
-    });
+    if (!nativePushCompiled) {
+      void syncExistingPushToken().then((webToken) => {
+        if (webToken) {
+          void saveDevicePushToken(currentUid, webToken);
+        }
+      });
+    }
 
     // Auto-ask for notification permission once right after login so users never forget.
     const promptKey = `aimbook_notif_auto_asked_v1_${currentUid}`;
@@ -745,8 +754,8 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       type: RoomNotification['type'],
       message: string,
       toUid?: string,
-    ) => {
-      if (!user) return;
+    ): Promise<PushSendOutcome | null> => {
+      if (!user) return null;
       const nId = `n-${Date.now()}`;
       const cleanMessage = message.slice(0, 280);
       try {
@@ -769,7 +778,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
             : type === 'TEST_PUBLISHED'
               ? 'New Squad Test'
               : 'Squad Update';
-      void sendRoomPushAlert({
+      return sendRoomPushAlert({
         roomId: targetRoomId,
         type,
         title: pushTitle,
@@ -1226,8 +1235,22 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       const friendName = room.members[toUid]?.name?.split(' ')[0] || 'your friend';
       const cleanLabel = contextLabel.trim().replace(/^finish\s+/i, '');
       const msg = `${user.name.split(' ')[0]} reminded ${friendName} to finish ${cleanLabel}.`;
-      await pushRoomNotification(room.id, 'NUDGE', msg, toUid);
-      triggerTopAlert(`Reminder sent to ${friendName}`, msg, true);
+      const outcome = await pushRoomNotification(room.id, 'NUDGE', msg, toUid);
+      if (outcome && !outcome.configured) {
+        triggerTopAlert(
+          `In-app reminder saved for ${friendName}`,
+          'Closed-app push is not turned on yet (server key missing).',
+          true,
+        );
+      } else if (outcome && outcome.configured && outcome.sent === 0) {
+        triggerTopAlert(
+          `In-app reminder saved for ${friendName}`,
+          `${friendName}'s phone is not registered for closed-app alerts yet.`,
+          true,
+        );
+      } else {
+        triggerTopAlert(`Reminder sent to ${friendName}`, msg, true);
+      }
       showBrowserNotification('Aimbook Reminder', msg);
     },
     [pushRoomNotification, pushToast, room, triggerTopAlert, user],

@@ -75,6 +75,7 @@ export function listenForNativePushEvents(handlers: {
   onToken: (token: string) => void;
   onForegroundNotification: (title: string, body: string) => void;
   onError?: (message: string) => void;
+  onReady?: () => void;
 }): () => void {
   if (!isNativePushCompiled()) return () => {};
 
@@ -101,6 +102,7 @@ export function listenForNativePushEvents(handlers: {
     });
     if (active) {
       handles.push(hReg, hErr, hRecv);
+      handlers.onReady?.();
     } else {
       await Promise.all([hReg.remove(), hErr.remove(), hRecv.remove()]);
     }
@@ -214,18 +216,24 @@ export async function fetchPushServerStatus(): Promise<boolean> {
   }
 }
 
+export type PushSendOutcome = {
+  configured: boolean;
+  sent: number;
+  failed: number;
+};
+
 export async function sendRoomPushAlert(params: {
   roomId: string;
   type: 'NUDGE' | 'COMPLETION' | 'TASK_PROPOSAL' | 'TEST_PUBLISHED';
   title: string;
   message: string;
   toUid?: string;
-}): Promise<void> {
+}): Promise<PushSendOutcome | null> {
   const currentUser = auth.currentUser;
-  if (!currentUser) return;
+  if (!currentUser) return null;
   try {
     const idToken = await currentUser.getIdToken();
-    await fetch(apiUrl('/api/push/send'), {
+    const res = await fetch(apiUrl('/api/push/send'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -233,8 +241,16 @@ export async function sendRoomPushAlert(params: {
       },
       body: JSON.stringify(params),
     });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<PushSendOutcome>;
+    return {
+      configured: Boolean(data.configured),
+      sent: Number(data.sent || 0),
+      failed: Number(data.failed || 0),
+    };
   } catch {
     // Non-blocking: in-app Firestore notification already saved
+    return null;
   }
 }
 

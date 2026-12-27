@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
-import { Download, X } from 'lucide-react';
+import { Check, Copy, Download, X } from 'lucide-react';
 import { APP_VERSION, APP_VERSION_CODE, isSafeHttpsUrl } from '../config/appVersion';
 import type { AppUpdateInfo } from '../types';
 import { apiUrl } from '../utils/apiBase';
@@ -32,6 +32,18 @@ export async function fetchAvailableAppUpdate(): Promise<AppUpdateInfo | null> {
 
 export async function openApkDownloadUrl(url: string): Promise<void> {
   if (!isSafeHttpsUrl(url)) return;
+  if (Capacitor.getPlatform() === 'android') {
+    // Navigate via a plain anchor so Capacitor Android's Bridge launches
+    // Intent.ACTION_VIEW in the full browser instead of an in-app Custom Tab,
+    // which often stalls at 100% on .apk downloads.
+    const link = document.createElement('a');
+    link.href = url;
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return;
+  }
   if (Capacitor.isNativePlatform()) {
     await Browser.open({ url });
   } else {
@@ -42,6 +54,7 @@ export async function openApkDownloadUrl(url: string): Promise<void> {
 export function AppUpdateBanner() {
   const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     // Only auto-prompt inside the installed Android APK
@@ -75,6 +88,16 @@ export function AppUpdateBanner() {
     setDismissed(true);
   };
 
+  const handleCopyLink = () => {
+    navigator.clipboard
+      ?.writeText(update.apkDownloadUrl)
+      .then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
+  };
+
   return (
     <div
       role="dialog"
@@ -93,7 +116,7 @@ export function AppUpdateBanner() {
                 Update Available · v{update.latestVersion}
               </h2>
               <p className="text-xs text-slate-300 mt-0.5">
-                You are on v{APP_VERSION}. Download the latest APK to get new fixes and features.
+                You are on v{APP_VERSION}. Download the latest APK in your browser to install.
               </p>
             </div>
           </div>
@@ -115,12 +138,29 @@ export function AppUpdateBanner() {
           </p>
         )}
 
-        <div className="mt-4 flex items-center justify-end gap-2">
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={handleCopyLink}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 border border-slate-700 rounded-lg hover:bg-slate-800 cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                Copy Link
+              </>
+            )}
+          </button>
           {!update.forceUpdate && (
             <button
               type="button"
               onClick={handleLater}
-              className="px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
+              className="px-3 py-2 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
             >
               Later
             </button>

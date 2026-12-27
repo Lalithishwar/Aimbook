@@ -167,8 +167,83 @@ jobs:
           print(f"Stamped Android versionName={version_name}, versionCode={version_code}")
           PY
 
+      - name: Restore permanent Android signing key (enables in-place updates)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 - << 'PY'
+          import base64, os, re, subprocess
+          from pathlib import Path
+
+          raw_b64 = re.sub(r"\s+", "", os.environ.get("ANDROID_KEYSTORE_BASE64", ""))
+          store_pass = os.environ.get("ANDROID_KEYSTORE_PASSWORD", "").strip() or "android"
+          key_alias = os.environ.get("ANDROID_KEY_ALIAS", "").strip() or "androiddebugkey"
+          key_pass = os.environ.get("ANDROID_KEY_PASSWORD", "").strip() or store_pass
+
+          if not raw_b64:
+              print("::warning::ANDROID_KEYSTORE_BASE64 secret is not set. Gradle will generate a random signing key, so Android will reject in-place updates with 'package conflicts with an existing package'.")
+              raise SystemExit(0)
+
+          try:
+              ks_bytes = base64.b64decode(raw_b64, validate=True)
+          except Exception as exc:
+              raise SystemExit(f"ANDROID_KEYSTORE_BASE64 is not valid base64: {exc}")
+
+          android_dir = Path.home() / ".android"
+          android_dir.mkdir(parents=True, exist_ok=True)
+          ks_path = android_dir / "debug.keystore"
+          ks_path.write_bytes(ks_bytes)
+          os.chmod(ks_path, 0o600)
+
+          check = subprocess.run(
+              ["keytool", "-list", "-keystore", str(ks_path), "-storepass", store_pass, "-alias", key_alias],
+              capture_output=True,
+              text=True,
+          )
+          if check.returncode != 0:
+              raise SystemExit(f"Failed to verify signing keystore with alias '{key_alias}': {check.stderr or check.stdout}")
+
+          # If non-default keystore credentials are supplied, wire signingConfigs.debug via env vars.
+          if store_pass != "android" or key_alias != "androiddebugkey" or key_pass != "android":
+              gradle_path = Path("android/app/build.gradle")
+              gradle_text = gradle_path.read_text(encoding="utf-8")
+              if "signingConfigs {" not in gradle_text:
+                  signing_block = """    signingConfigs {
+              debug {
+                  storeFile file("${System.getProperty('user.home')}/.android/debug.keystore")
+                  storePassword System.getenv('AIMBOOK_KS_PASS')
+                  keyAlias System.getenv('AIMBOOK_KEY_ALIAS')
+                  keyPassword System.getenv('AIMBOOK_KEY_PASS')
+              }
+          }
+          """
+                  marker = "    buildTypes {"
+                  if marker not in gradle_text:
+                      raise SystemExit("Could not find buildTypes block in android/app/build.gradle")
+                  gradle_text = gradle_text.replace(marker, signing_block + marker, 1)
+                  gradle_text = gradle_text.replace(
+                      "buildTypes {",
+                      "buildTypes {\n        debug {\n            signingConfig signingConfigs.debug\n        }",
+                      1,
+                  )
+                  gradle_path.write_text(gradle_text, encoding="utf-8")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+                  env_file.write(f"AIMBOOK_KS_PASS={store_pass}\n")
+                  env_file.write(f"AIMBOOK_KEY_ALIAS={key_alias}\n")
+                  env_file.write(f"AIMBOOK_KEY_PASS={key_pass}\n")
+
+          print(f"Verified and installed permanent signing key (alias: {key_alias}). Future APK updates will install in-place without uninstalling.")
+          PY
+
       - name: Build Debug APK
         working-directory: android
+        env:
+          AIMBOOK_KS_PASS: ${{ env.AIMBOOK_KS_PASS }}
+          AIMBOOK_KEY_ALIAS: ${{ env.AIMBOOK_KEY_ALIAS }}
+          AIMBOOK_KEY_PASS: ${{ env.AIMBOOK_KEY_PASS }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug

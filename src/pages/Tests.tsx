@@ -432,13 +432,16 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
                               Paper {entry.paperNumber}
                             </p>
                             {submitted && (
-                              <span className="text-[11px] font-mono text-emerald-700 font-semibold">
-                                {mine?.accuracy}%
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                                <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                                Done
                               </span>
                             )}
                           </div>
                           <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-1">
-                            {entry.questionCount} Qs · {formatTimer(entry.durationSeconds)}
+                            {submitted
+                              ? `${mine?.score} pts · ${mine?.accuracy}%`
+                              : `${entry.questionCount} Qs · ${formatTimer(entry.durationSeconds)}`}
                           </p>
                           {renderMemberBadges(entry.id, fullTitle, submitted)}
                         </div>

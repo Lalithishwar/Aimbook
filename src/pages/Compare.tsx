@@ -3,16 +3,18 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bell,
+  Calendar,
   Lock,
   MessageSquare,
   RotateCcw,
   Send,
   ShieldCheck,
+  Trophy,
 } from 'lucide-react';
 import { AddTaskButton } from '../components/AddTaskButton';
 import { useAimbook } from '../context/AimbookContext';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
-import type { TestPaper } from '../types';
+import type { TestAttempt, TestPaper } from '../types';
 import {
   computeHeadToHead,
   EXAM_CONFIGS,
@@ -26,10 +28,64 @@ interface CompareProps {
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'];
 
+function firstNameOf(fullName: string): string {
+  return fullName.trim().split(/\s+/)[0] || 'Member';
+}
+
+function formatNameList(names: string[]): string {
+  if (names.length === 0) return '';
+  if (names.length === 1) return names[0];
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`;
+}
+
+function formatShortDate(value?: string | null): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  // Parse YYYY-MM-DD in local time to avoid off-by-one UTC shifts
+  const dateKeyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  const d = dateKeyMatch
+    ? new Date(Number(dateKeyMatch[1]), Number(dateKeyMatch[2]) - 1, Number(dateKeyMatch[3]))
+    : new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatDateTime(value?: string | null): string {
+  if (!value) return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function toTimestamp(value?: string | null): number {
+  if (!value) return 0;
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  const dateKeyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  const d = dateKeyMatch
+    ? new Date(Number(dateKeyMatch[1]), Number(dateKeyMatch[2]) - 1, Number(dateKeyMatch[3]), 23, 59, 59)
+    : new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
 export function Compare({ onBack }: CompareProps) {
   const {
     user,
     room,
+    tasks,
     tests,
     attemptsByTest,
     doubtsByKey,
@@ -46,38 +102,93 @@ export function Compare({ onBack }: CompareProps) {
   } = useAimbook();
 
   const [activeTab, setActiveTab] = useState<'overview' | 'compare' | 'review'>('overview');
+  const [selectedBuddyUid, setSelectedBuddyUid] = useState<string | null>(null);
   const [draftNotes, setDraftNotes] = useState<Record<number, string>>({});
   const [postingKey, setPostingKey] = useState<number | null>(null);
   const [retestBusy, setRetestBusy] = useState(false);
   const [questionFilter, setQuestionFilter] = useState<'ALL' | 'DISAGREE' | 'MISTAKES' | 'TIMESINK'>('ALL');
+  const [showAllReview, setShowAllReview] = useState(false);
 
-  // Build selectable list including Daily tests + any attempted mocks or topic papers
+  // Index tasks by linkedTestId (preferring most recent if duplicated)
+  const linkedTaskByTestId = useMemo(() => {
+    const map = new Map<string, (typeof tasks)[number]>();
+    for (const task of tasks) {
+      if (!task.linkedTestId) continue;
+      const existing = map.get(task.linkedTestId);
+      if (!existing || toTimestamp(task.dateKey || task.createdAt) >= toTimestamp(existing.dateKey || existing.createdAt)) {
+        map.set(task.linkedTestId, task);
+      }
+    }
+    return map;
+  }, [tasks]);
+
+  // Build selectable list from: (1) room tests, (2) tasks with linkedTestId, (3) attempted mocks/topic papers
   const availablePapers = useMemo(() => {
     const map = new Map<string, TestPaper>();
-    for (const t of tests) map.set(t.id, t);
-
-    for (const testId of Object.keys(attemptsByTest)) {
-      if (map.has(testId)) continue;
+    const addCatalogPaper = (testId: string) => {
+      if (map.has(testId)) return;
       const mockEntry = MOCK_CATALOG.find((m) => m.id === testId);
       if (mockEntry) {
         map.set(testId, buildMockPaper(mockEntry));
-        continue;
+        return;
       }
       const topicEntry = TOPIC_PAPERS.find((p) => p.id === testId);
       if (topicEntry) {
         map.set(testId, buildTopicPaper(topicEntry));
       }
+    };
+
+    for (const t of tests) map.set(t.id, t);
+    for (const task of tasks) {
+      if (task.linkedTestId) addCatalogPaper(task.linkedTestId);
+    }
+    for (const testId of Object.keys(attemptsByTest)) {
+      addCatalogPaper(testId);
+    }
+    if (selectedCompareTestId) {
+      addCatalogPaper(selectedCompareTestId);
     }
 
-    if (selectedCompareTestId && !map.has(selectedCompareTestId)) {
-      const mockEntry = MOCK_CATALOG.find((m) => m.id === selectedCompareTestId);
-      if (mockEntry) map.set(mockEntry.id, buildMockPaper(mockEntry));
-      const topicEntry = TOPIC_PAPERS.find((p) => p.id === selectedCompareTestId);
-      if (topicEntry) map.set(topicEntry.id, buildTopicPaper(topicEntry));
-    }
+    const list = Array.from(map.values());
+    // Sort newest first using task dateKey, paper createdAt, or latest attempt timestamp
+    list.sort((a, b) => {
+      const getSortTime = (paper: TestPaper) => {
+        const task = linkedTaskByTestId.get(paper.id);
+        const attempts = Object.values(attemptsByTest[paper.id] || {});
+        const latestAttempt = attempts.reduce(
+          (max, att) => Math.max(max, toTimestamp(att.submittedAt)),
+          0,
+        );
+        return Math.max(
+          latestAttempt,
+          toTimestamp(task?.dateKey),
+          toTimestamp(paper.createdAt),
+        );
+      };
+      return getSortTime(b) - getSortTime(a);
+    });
+    return list;
+  }, [attemptsByTest, linkedTaskByTestId, selectedCompareTestId, tasks, tests]);
 
-    return Array.from(map.values());
-  }, [attemptsByTest, selectedCompareTestId, tests]);
+  const getPaperMeta = (paper: TestPaper) => {
+    const linkedTask = linkedTaskByTestId.get(paper.id) || null;
+    const attempts = Object.values(attemptsByTest[paper.id] || {}).filter((a) => a.submitted);
+    let earliestAttemptIso = '';
+    let earliestTs = Infinity;
+    for (const att of attempts) {
+      const ts = toTimestamp(att.submittedAt);
+      if (ts > 0 && ts < earliestTs) {
+        earliestTs = ts;
+        earliestAttemptIso = att.submittedAt || '';
+      }
+    }
+    const rawDate = linkedTask?.dateKey || paper.createdAt || earliestAttemptIso;
+    return {
+      isTask: Boolean(linkedTask),
+      linkedTask,
+      dateLabel: formatShortDate(rawDate),
+    };
+  };
 
   const selectedTest =
     availablePapers.find((t) => t.id === selectedCompareTestId) || availablePapers[0] || null;
@@ -86,9 +197,14 @@ export function Compare({ onBack }: CompareProps) {
 
   useEffect(() => {
     if (!activeTestId) return;
+    if (!selectedCompareTestId) {
+      setSelectedCompareTestId(activeTestId);
+    }
     setQuestionFilter('ALL');
+    setShowAllReview(false);
+    setSelectedBuddyUid(null);
     void loadDoubtsForTest(activeTestId, activeQuestionCount);
-  }, [activeTestId, activeQuestionCount, loadDoubtsForTest]);
+  }, [activeTestId, activeQuestionCount, loadDoubtsForTest, selectedCompareTestId, setSelectedCompareTestId]);
 
   if (!user || !room) return null;
 
@@ -117,20 +233,102 @@ export function Compare({ onBack }: CompareProps) {
 
   const testAttempts = attemptsByTest[selectedTest.id] || {};
   const myAttempt = testAttempts[user.uid];
-  const buddies = room.memberIds.filter((id) => id !== user.uid);
-  const friendUid = buddies.find((id) => testAttempts[id]?.submitted) || buddies[0] || null;
-  const friendAttempt = friendUid ? testAttempts[friendUid] : undefined;
-  const friendFullName = friendUid ? room.members[friendUid]?.name || 'Friend' : 'Friend';
-  const friendFirstName = friendFullName.split(' ')[0];
+
+  // Gather ALL room members (including self + every buddy who submitted or is still pending)
+  const memberIdsSet = new Set<string>([
+    ...room.memberIds,
+    ...Object.keys(testAttempts),
+  ]);
+  const allMemberIds = Array.from(memberIdsSet);
+  const buddyIds = allMemberIds.filter((id) => id !== user.uid);
+
+  const isSoloRoom = allMemberIds.length <= 1;
+  const selectedMeta = getPaperMeta(selectedTest);
+
+  const memberName = (uid: string) => {
+    if (uid === user.uid) return user.name;
+    if (room.members[uid]?.name) return room.members[uid].name;
+    return room.memberIds.includes(uid) ? 'Squad Member' : 'Former Member';
+  };
+
+  const submittedBuddies = buddyIds
+    .filter((id) => Boolean(testAttempts[id]?.submitted))
+    .map((uid) => ({
+      uid,
+      name: memberName(uid),
+      firstName: firstNameOf(memberName(uid)),
+      attempt: testAttempts[uid],
+    }));
+
+  const pendingBuddies = buddyIds
+    .filter((id) => !testAttempts[id]?.submitted)
+    .map((uid) => ({
+      uid,
+      name: memberName(uid),
+      firstName: firstNameOf(memberName(uid)),
+    }));
+
+  // Ranked leaderboard of ALL submitted members (You + every finished buddy)
+  const rankedSubmitted: Array<{
+    uid: string;
+    name: string;
+    firstName: string;
+    isMe: boolean;
+    attempt: TestAttempt;
+    rank: number;
+  }> = [];
+
+  if (myAttempt?.submitted) {
+    rankedSubmitted.push({
+      uid: user.uid,
+      name: user.name,
+      firstName: firstNameOf(user.name),
+      isMe: true,
+      attempt: myAttempt,
+      rank: 1,
+    });
+  }
+  for (const b of submittedBuddies) {
+    rankedSubmitted.push({
+      uid: b.uid,
+      name: b.name,
+      firstName: b.firstName,
+      isMe: false,
+      attempt: b.attempt,
+      rank: 1,
+    });
+  }
+  rankedSubmitted.sort((a, b) => {
+    if (b.attempt.score !== a.attempt.score) return b.attempt.score - a.attempt.score;
+    if (b.attempt.accuracy !== a.attempt.accuracy) return b.attempt.accuracy - a.attempt.accuracy;
+    return a.attempt.timeTakenSeconds - b.attempt.timeTakenSeconds;
+  });
+  rankedSubmitted.forEach((entry, idx) => {
+    if (idx > 0) {
+      const prev = rankedSubmitted[idx - 1];
+      const tied =
+        prev.attempt.score === entry.attempt.score &&
+        prev.attempt.accuracy === entry.attempt.accuracy &&
+        prev.attempt.timeTakenSeconds === entry.attempt.timeTakenSeconds;
+      entry.rank = tied ? prev.rank : idx + 1;
+    } else {
+      entry.rank = 1;
+    }
+  });
+
+  // Active buddy chosen for the head-to-head card inside the Compare tab
+  const activeBuddy =
+    submittedBuddies.find((b) => b.uid === selectedBuddyUid) ||
+    submittedBuddies[0] ||
+    null;
 
   const mySummary = myAttempt?.submitted
     ? scoreAttempt(selectedTest.questions, myAttempt.answers, selectedTest.marking, selectedTest.exam)
     : null;
 
-  const bothSubmitted = Boolean(myAttempt?.submitted && friendAttempt?.submitted);
   const h2h =
-    bothSubmitted && myAttempt && friendAttempt
-      ? computeHeadToHead(selectedTest.questions, myAttempt, friendAttempt)
+    myAttempt?.submitted && activeBuddy
+      ? computeHeadToHead(selectedTest.questions, myAttempt, activeBuddy.attempt)
       : null;
 
   const handlePostNote = async (qIdx: number, kind: 'DOUBT' | 'REVERSE_EXPLAIN') => {
@@ -164,9 +362,12 @@ export function Compare({ onBack }: CompareProps) {
       if (!myAttempt) return true;
       const myRight = myAttempt.answers[idx]?.selected === selectedTest.questions[idx].correctIndex;
       if (questionFilter === 'MISTAKES') return !myRight;
-      if (questionFilter === 'DISAGREE' && friendAttempt) {
-        const frRight = friendAttempt.answers[idx]?.selected === selectedTest.questions[idx].correctIndex;
-        return myRight !== frRight;
+      if (questionFilter === 'DISAGREE') {
+        if (submittedBuddies.length === 0) return false;
+        return submittedBuddies.some((b) => {
+          const bRight = b.attempt.answers[idx]?.selected === selectedTest.questions[idx].correctIndex;
+          return bRight !== myRight;
+        });
       }
       return true;
     });
@@ -189,25 +390,53 @@ export function Compare({ onBack }: CompareProps) {
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
             Results
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Scores and answers unlock as soon as both members finish the test.
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-slate-700">
+            <span className="font-semibold text-slate-900">{selectedTest.title}</span>
+            {selectedMeta.isTask && (
+              <span className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md bg-blue-50 text-[#1D4ED8] border border-blue-200">
+                Task
+              </span>
+            )}
+            {selectedMeta.dateLabel && (
+              <span className="inline-flex items-center gap-1 text-xs text-slate-600">
+                <Calendar className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                {selectedMeta.dateLabel}
+              </span>
+            )}
+            <span className="text-xs font-mono tabular-nums text-slate-500">
+              {rankedSubmitted.length} of {allMemberIds.length} attempted
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            {isSoloRoom
+              ? 'Your scores, accuracy, and question review unlock as soon as you submit.'
+              : 'Scores and answers unlock as soon as you submit — compare across your entire Squad.'}
           </p>
         </div>
 
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-3 shrink-0">
-          <div className="w-full sm:w-72">
+          <div className="w-full sm:w-80 lg:w-96">
             <label htmlFor="compare-test-select" className="sr-only">Choose a test</label>
             <select
               id="compare-test-select"
               value={selectedTest.id}
               onChange={(e) => setSelectedCompareTestId(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white truncate"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
             >
-              {availablePapers.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.title}
-                </option>
-              ))}
+              {availablePapers.map((t) => {
+                const meta = getPaperMeta(t);
+                const suffix = [
+                  meta.isTask ? '[Task]' : '',
+                  meta.dateLabel ? meta.dateLabel : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <option key={t.id} value={t.id}>
+                    {suffix ? `${t.title} — ${suffix}` : t.title}
+                  </option>
+                );
+              })}
             </select>
           </div>
           <AddTaskButton
@@ -242,9 +471,11 @@ export function Compare({ onBack }: CompareProps) {
             Finish this test to unlock results
           </h2>
           <p className="mt-2 text-sm text-slate-600">
-            {friendAttempt?.submitted
-              ? `${friendFirstName} has already finished. Submit your own attempt to see ${friendFirstName}'s score and analytics.`
-              : 'Your friend’s score stays hidden until you both submit.'}
+            {isSoloRoom
+              ? 'Submit your attempt to see your score, accuracy, and question review.'
+              : submittedBuddies.length > 0
+                ? `${formatNameList(submittedBuddies.map((b) => b.firstName))} ${submittedBuddies.length === 1 ? 'has' : 'have'} already finished. Submit your own attempt to see everyone's scores and analytics.`
+                : 'Your Squad’s scores stay hidden until you submit.'}
           </p>
           <button
             type="button"
@@ -267,89 +498,94 @@ export function Compare({ onBack }: CompareProps) {
             </div>
           )}
 
-          {/* Side-by-Side Score Cards (Always visible & dynamic real names) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div>
-                  <p className="text-xs text-slate-500">You · {EXAM_CONFIGS[selectedTest.exam].shortLabel}</p>
-                  <h2 className="text-lg font-semibold text-slate-900 mt-0.5">{user.name}</h2>
+          {/* All Squad Members Score Cards (Ranked #1, #2, #3...) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {rankedSubmitted.map((entry) => (
+              <div
+                key={entry.uid}
+                className={`bg-white border rounded-xl p-6 ${
+                  entry.isMe ? 'border-[#1D4ED8]/40 ring-1 ring-[#1D4ED8]/10' : 'border-slate-200'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono font-semibold ${
+                          entry.rank === 1 && rankedSubmitted.length > 1
+                            ? 'text-amber-700'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {entry.rank === 1 && rankedSubmitted.length > 1 && (
+                          <Trophy className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                        )}
+                        #{entry.rank}
+                      </span>
+                      <span>
+                        {entry.isMe
+                          ? `You · ${EXAM_CONFIGS[selectedTest.exam].shortLabel}`
+                          : 'Squad Member'}
+                      </span>
+                    </div>
+                    <h2 className="text-lg font-semibold text-slate-900 mt-0.5 truncate">
+                      {entry.name}
+                    </h2>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-medium shrink-0">
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    {entry.attempt.tabSwitches === 0
+                      ? 'Clean'
+                      : `${entry.attempt.tabSwitches} switch${entry.attempt.tabSwitches > 1 ? 'es' : ''}`}
+                  </span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-medium">
-                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                  {myAttempt.tabSwitches === 0 ? 'Clean focus' : `${myAttempt.tabSwitches} switch${myAttempt.tabSwitches > 1 ? 'es' : ''}`}
-                </span>
-              </div>
-              <div className="mt-4 grid grid-cols-3 gap-4 font-mono tabular-nums">
-                <div>
-                  <p className="text-xs text-slate-500 font-sans">Score</p>
-                  <p className="text-2xl font-semibold text-slate-900 mt-0.5">
-                    {myAttempt.score}
-                    <span className="text-xs text-slate-400 font-normal">/{mySummary.maxScore}</span>
+                <div className="mt-4 grid grid-cols-3 gap-4 font-mono tabular-nums">
+                  <div>
+                    <p className="text-xs text-slate-500 font-sans">Score</p>
+                    <p className="text-2xl font-semibold text-slate-900 mt-0.5">
+                      {entry.attempt.score}
+                      <span className="text-xs text-slate-400 font-normal">/{mySummary.maxScore}</span>
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 font-sans">Accuracy</p>
+                    <p className="text-2xl font-semibold text-slate-900 mt-0.5">{entry.attempt.accuracy}%</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500 font-sans">Time</p>
+                    <p className="text-2xl font-semibold text-slate-900 mt-0.5">{formatTimer(entry.attempt.timeTakenSeconds)}</p>
+                  </div>
+                </div>
+                {formatDateTime(entry.attempt.submittedAt) && (
+                  <p className="mt-3 pt-2.5 border-t border-slate-100 text-[11px] text-slate-500">
+                    Submitted {formatDateTime(entry.attempt.submittedAt)}
                   </p>
-                </div>
-                <div>
-                  <p className="text-xs text-slate-500 font-sans">Accuracy</p>
-                  <p className="text-2xl font-semibold text-slate-900 mt-0.5">{myAttempt.accuracy}%</p>
-                </div>
-                <div>
-                  <p className="text-xs text-slate-500 font-sans">Time</p>
-                  <p className="text-2xl font-semibold text-slate-900 mt-0.5">{formatTimer(myAttempt.timeTakenSeconds)}</p>
-                </div>
+                )}
               </div>
-            </div>
+            ))}
 
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              {friendAttempt?.submitted ? (
-                <>
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                    <div>
-                      <p className="text-xs text-slate-500">Squad Friend</p>
-                      <h2 className="text-lg font-semibold text-slate-900 mt-0.5">{friendFullName}</h2>
-                    </div>
-                    <span className="inline-flex items-center gap-1 text-xs text-slate-700 font-medium">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600" aria-hidden="true" />
-                      {friendAttempt.tabSwitches === 0 ? 'Clean focus' : `${friendAttempt.tabSwitches} switch${friendAttempt.tabSwitches > 1 ? 'es' : ''}`}
-                    </span>
-                  </div>
-                  <div className="mt-4 grid grid-cols-3 gap-4 font-mono tabular-nums">
-                    <div>
-                      <p className="text-xs text-slate-500 font-sans">Score</p>
-                      <p className="text-2xl font-semibold text-slate-900 mt-0.5">
-                        {friendAttempt.score}
-                        <span className="text-xs text-slate-400 font-normal">/{mySummary.maxScore}</span>
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-slate-500 font-sans">Accuracy</p>
-                      <p className="text-2xl font-semibold text-slate-900 mt-0.5">{friendAttempt.accuracy}%</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-slate-500 font-sans">Time</p>
-                      <p className="text-2xl font-semibold text-slate-900 mt-0.5">{formatTimer(friendAttempt.timeTakenSeconds)}</p>
-                    </div>
-                  </div>
-                </>
-              ) : (
-                <div className="h-full flex flex-col justify-center items-start">
-                  <p className="text-xs text-amber-700 font-medium">Waiting for {friendFirstName}</p>
-                  <h2 className="mt-1 text-base font-semibold text-slate-900">Your score is saved</h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    When {friendFirstName} finishes, full comparison unlocks automatically.
+            {pendingBuddies.map((b) => (
+              <div
+                key={b.uid}
+                className="bg-white border border-dashed border-slate-300 rounded-xl p-6 flex flex-col justify-between"
+              >
+                <div>
+                  <p className="text-xs text-amber-700 font-medium">Waiting for {b.firstName}</p>
+                  <h2 className="mt-1 text-lg font-semibold text-slate-900 truncate">{b.name}</h2>
+                  <p className="mt-1 text-xs text-slate-600">
+                    Their score will appear here automatically once they submit.
                   </p>
-                  {friendUid && (
-                    <button
-                      type="button"
-                      onClick={() => void nudgeMember(friendUid, selectedTest.title)}
-                      className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer"
-                    >
-                      <Bell className="w-3.5 h-3.5" aria-hidden="true" />
-                      Remind {friendFirstName}
-                    </button>
-                  )}
                 </div>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={() => void nudgeMember(b.uid, selectedTest.title)}
+                  className="mt-4 self-start inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                  Remind {b.firstName}
+                </button>
+              </div>
+            ))}
           </div>
 
           {/* 3 Clean Analytics Tabs */}
@@ -440,36 +676,115 @@ export function Compare({ onBack }: CompareProps) {
             </div>
           )}
 
-          {/* TAB 2: Head-to-Head Compare */}
+          {/* TAB 2: Full Squad Leaderboard + Head-to-Head Picker */}
           {activeTab === 'compare' && (
-            <section className="bg-white border border-slate-200 rounded-xl p-6">
-              {h2h ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-center">
-                  <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
-                    <p className="text-2xl font-mono font-bold text-emerald-700">{h2h.sharedCorrect.length}</p>
-                    <p className="text-xs text-emerald-900 mt-1">Both got right</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-blue-50 border border-blue-200">
-                    <p className="text-2xl font-mono font-bold text-[#1D4ED8]">{h2h.mySoloWins.length}</p>
-                    <p className="text-xs text-blue-900 mt-1">Only you right</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
-                    <p className="text-2xl font-mono font-bold text-amber-700">{h2h.friendSoloWins.length}</p>
-                    <p className="text-xs text-amber-900 mt-1">Only {friendFirstName} right</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-rose-50 border border-rose-200">
-                    <p className="text-2xl font-mono font-bold text-rose-700">{h2h.sharedMistakes.length}</p>
-                    <p className="text-xs text-rose-900 mt-1">Both missed</p>
-                  </div>
+            <div className="space-y-6">
+              <section className="bg-white border border-slate-200 rounded-xl p-6">
+                <h2 className="text-base font-semibold text-slate-900 pb-3 border-b border-slate-100">
+                  Squad Leaderboard ({rankedSubmitted.length} submitted
+                  {pendingBuddies.length > 0 ? ` · ${pendingBuddies.length} pending` : ''})
+                </h2>
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead>
+                      <tr className="text-xs text-slate-500 border-b border-slate-100">
+                        <th className="py-2 pr-3 font-medium">Rank</th>
+                        <th className="py-2 px-3 font-medium">Member</th>
+                        <th className="py-2 px-3 font-medium text-right">Score</th>
+                        <th className="py-2 px-3 font-medium text-right">Accuracy</th>
+                        <th className="py-2 px-3 font-medium text-right">Right / Wrong / Skip</th>
+                        <th className="py-2 px-3 font-medium text-right">Time</th>
+                        <th className="py-2 pl-3 font-medium text-right">Submitted</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                      {rankedSubmitted.map((entry) => (
+                        <tr key={entry.uid} className={entry.isMe ? 'bg-blue-50/40' : undefined}>
+                          <td className="py-2.5 pr-3 font-semibold text-slate-900">#{entry.rank}</td>
+                          <td className="py-2.5 px-3 font-sans font-medium text-slate-900 whitespace-nowrap">
+                            {entry.name}
+                            {entry.isMe && <span className="ml-1.5 text-xs text-[#1D4ED8] font-normal">(You)</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
+                            {entry.attempt.score}/{mySummary.maxScore}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-700">{entry.attempt.accuracy}%</td>
+                          <td className="py-2.5 px-3 text-right text-slate-700 whitespace-nowrap">
+                            <span className="text-emerald-700">{entry.attempt.correctCount}</span>
+                            {' / '}
+                            <span className="text-rose-700">{entry.attempt.wrongCount}</span>
+                            {' / '}
+                            <span className="text-slate-500">{entry.attempt.unattemptedCount}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-slate-700">
+                            {formatTimer(entry.attempt.timeTakenSeconds)}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right font-sans text-xs text-slate-500 whitespace-nowrap">
+                            {formatDateTime(entry.attempt.submittedAt) || '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              ) : (
-                <div className="text-center py-6">
-                  <p className="text-sm text-slate-600">
-                    Waiting for {friendFirstName} to finish this test before comparing question by question.
-                  </p>
-                </div>
-              )}
-            </section>
+              </section>
+
+              <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+                {activeBuddy && h2h ? (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                      <h2 className="text-base font-semibold text-slate-900">
+                        You vs {activeBuddy.firstName}
+                      </h2>
+                      {submittedBuddies.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+                          {submittedBuddies.map((b) => (
+                            <button
+                              key={b.uid}
+                              type="button"
+                              onClick={() => setSelectedBuddyUid(b.uid)}
+                              className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                                activeBuddy.uid === b.uid
+                                  ? 'bg-white text-slate-900 shadow-xs'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              {b.firstName}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-center">
+                      <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
+                        <p className="text-2xl font-mono font-bold text-emerald-700">{h2h.sharedCorrect.length}</p>
+                        <p className="text-xs text-emerald-900 mt-1">Both got right</p>
+                      </div>
+                      <div className="p-4 rounded-xl bg-blue-50 border border-blue-200">
+                        <p className="text-2xl font-mono font-bold text-[#1D4ED8]">{h2h.mySoloWins.length}</p>
+                        <p className="text-xs text-blue-900 mt-1">Only you right</p>
+                      </div>
+                      <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
+                        <p className="text-2xl font-mono font-bold text-amber-700">{h2h.friendSoloWins.length}</p>
+                        <p className="text-xs text-amber-900 mt-1">Only {activeBuddy.firstName} right</p>
+                      </div>
+                      <div className="p-4 rounded-xl bg-rose-50 border border-rose-200">
+                        <p className="text-2xl font-mono font-bold text-rose-700">{h2h.sharedMistakes.length}</p>
+                        <p className="text-xs text-rose-900 mt-1">Both missed</p>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-center py-6">
+                    <p className="text-sm text-slate-600">
+                      {isSoloRoom
+                        ? 'You are studying solo in this room. Invite friends with your room code to compare question by question.'
+                        : 'Waiting for other Squad members to finish before comparing question by question.'}
+                    </p>
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {/* TAB 3: Review & Tips */}
@@ -505,12 +820,13 @@ export function Compare({ onBack }: CompareProps) {
               </div>
 
               <div className="space-y-4">
-                {visibleIndices.slice(0, 50).map((qIdx) => {
+                {(showAllReview ? visibleIndices : visibleIndices.slice(0, 50)).map((qIdx) => {
                   const q = selectedTest.questions[qIdx];
                   const myAns = myAttempt.answers[qIdx];
-                  const frAns = friendAttempt?.answers[qIdx];
                   const myRight = myAns?.selected === q.correctIndex;
-                  const frRight = frAns?.selected === q.correctIndex;
+                  const someoneMissed = submittedBuddies.some(
+                    (b) => b.attempt.answers[qIdx]?.selected !== q.correctIndex,
+                  );
                   const doubtKey = `${selectedTest.id}_${qIdx}`;
                   const messages = doubtsByKey[doubtKey] || [];
 
@@ -520,15 +836,31 @@ export function Compare({ onBack }: CompareProps) {
                         <span className="font-mono tabular-nums font-semibold text-slate-900">
                           Q{qIdx + 1} · {q.subject} · {q.chapter}
                         </span>
-                        <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
                           <span className={myRight ? 'text-emerald-700' : 'text-rose-700'}>
                             You: {myAns?.selected !== null && myAns?.selected !== undefined ? OPTION_LETTERS[myAns.selected] : '—'}
                           </span>
-                          {friendAttempt?.submitted && (
-                            <span className={frRight ? 'text-emerald-700' : 'text-rose-700'}>
-                              {friendFirstName}: {frAns?.selected !== null && frAns?.selected !== undefined ? OPTION_LETTERS[frAns.selected] : '—'}
-                            </span>
-                          )}
+                          {submittedBuddies.map((b) => {
+                            const bAns = b.attempt.answers[qIdx];
+                            const bRight = bAns?.selected === q.correctIndex;
+                            return (
+                              <span
+                                key={b.uid}
+                                className={
+                                  bAns?.selected === null || bAns?.selected === undefined
+                                    ? 'text-slate-500'
+                                    : bRight
+                                      ? 'text-emerald-700'
+                                      : 'text-rose-700'
+                                }
+                              >
+                                {b.firstName}:{' '}
+                                {bAns?.selected !== null && bAns?.selected !== undefined
+                                  ? OPTION_LETTERS[bAns.selected]
+                                  : '—'}
+                              </span>
+                            );
+                          })}
                         </div>
                       </div>
 
@@ -561,7 +893,7 @@ export function Compare({ onBack }: CompareProps) {
                                 e.preventDefault();
                                 void handlePostNote(
                                   qIdx,
-                                  bothSubmitted && myRight && !frRight ? 'REVERSE_EXPLAIN' : 'DOUBT',
+                                  myRight && someoneMissed ? 'REVERSE_EXPLAIN' : 'DOUBT',
                                 );
                               }
                             }}
@@ -574,7 +906,7 @@ export function Compare({ onBack }: CompareProps) {
                             onClick={() =>
                               void handlePostNote(
                                 qIdx,
-                                bothSubmitted && myRight && !frRight ? 'REVERSE_EXPLAIN' : 'DOUBT',
+                                myRight && someoneMissed ? 'REVERSE_EXPLAIN' : 'DOUBT',
                               )
                             }
                             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
@@ -582,7 +914,7 @@ export function Compare({ onBack }: CompareProps) {
                             <Send className="w-3 h-3" aria-hidden="true" />
                             {postingKey === qIdx
                               ? 'Posting...'
-                              : bothSubmitted && myRight && !frRight
+                              : myRight && someoneMissed
                                 ? 'Add Tip'
                                 : 'Post Note'}
                           </button>
@@ -591,6 +923,17 @@ export function Compare({ onBack }: CompareProps) {
                     </article>
                   );
                 })}
+                {visibleIndices.length > 50 && !showAllReview && (
+                  <div className="text-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllReview(true)}
+                      className="px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      Show all {visibleIndices.length} questions
+                    </button>
+                  </div>
+                )}
                 {visibleIndices.length === 0 && (
                   <p className="text-sm text-slate-500 text-center py-8 bg-white border border-slate-200 rounded-xl">
                     No questions match this filter.

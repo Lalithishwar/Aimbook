@@ -574,6 +574,19 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!activeRoomId || !currentUid || !selectedCompareTestId) return;
     let unsubAll: (() => void) | null = null;
+    const normalizeAttempt = (raw: Record<string, unknown>, fallbackUid: string): TestAttempt => ({
+      uid: String(raw.uid || fallbackUid),
+      submitted: Boolean(raw.submitted),
+      score: Number(raw.score || 0),
+      accuracy: Number(raw.accuracy || 0),
+      correctCount: Number(raw.correctCount || 0),
+      wrongCount: Number(raw.wrongCount || 0),
+      unattemptedCount: Number(raw.unattemptedCount || 0),
+      timeTakenSeconds: Number(raw.timeTakenSeconds || 0),
+      tabSwitches: Number(raw.tabSwitches || 0),
+      answers: (raw.answers && typeof raw.answers === 'object' ? raw.answers : {}) as TestAttempt['answers'],
+      submittedAt: raw.submittedAt ? toIsoString(raw.submittedAt) : undefined,
+    });
     const myAttemptRef = doc(
       db,
       'rooms',
@@ -587,7 +600,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       myAttemptRef,
       (mySnap) => {
         if (!mySnap.exists()) return;
-        const mine = mySnap.data() as TestAttempt;
+        const mine = normalizeAttempt(mySnap.data(), currentUid);
         setAttemptsByTest((prev) => ({
           ...prev,
           [selectedCompareTestId]: { ...(prev[selectedCompareTestId] || {}), [currentUid]: mine },
@@ -596,12 +609,12 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
           unsubAll = onSnapshot(
             query(
               collection(db, 'rooms', activeRoomId, 'tests', selectedCompareTestId, 'attempts'),
-              limit(15),
+              limit(50),
             ),
             (allSnap) => {
               const map: Record<string, TestAttempt> = {};
               allSnap.forEach((aDoc) => {
-                map[aDoc.id] = aDoc.data() as TestAttempt;
+                map[aDoc.id] = normalizeAttempt(aDoc.data(), aDoc.id);
               });
               setAttemptsByTest((prev) => ({ ...prev, [selectedCompareTestId]: map }));
             },
@@ -620,6 +633,80 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       if (unsubAll) unsubAll();
     };
   }, [activeRoomId, currentUid, selectedCompareTestId]);
+
+  // Discover existing attempts across ALL room tests and ALL task-linked tests (including past-deadline & done tasks)
+  const probedAttemptIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    probedAttemptIdsRef.current.clear();
+  }, [activeRoomId, currentUid]);
+
+  useEffect(() => {
+    if (!activeRoomId || !currentUid) return;
+    const candidateIds = new Set<string>();
+    for (const t of tests) candidateIds.add(t.id);
+    for (const task of tasks) {
+      if (task.linkedTestId) candidateIds.add(task.linkedTestId);
+    }
+    const toProbe = Array.from(candidateIds).filter((id) => !probedAttemptIdsRef.current.has(id));
+    if (toProbe.length === 0) return;
+
+    toProbe.forEach((id) => probedAttemptIdsRef.current.add(id));
+    let active = true;
+
+    const normalizeAttempt = (raw: Record<string, unknown>, fallbackUid: string): TestAttempt => ({
+      uid: String(raw.uid || fallbackUid),
+      submitted: Boolean(raw.submitted),
+      score: Number(raw.score || 0),
+      accuracy: Number(raw.accuracy || 0),
+      correctCount: Number(raw.correctCount || 0),
+      wrongCount: Number(raw.wrongCount || 0),
+      unattemptedCount: Number(raw.unattemptedCount || 0),
+      timeTakenSeconds: Number(raw.timeTakenSeconds || 0),
+      tabSwitches: Number(raw.tabSwitches || 0),
+      answers: (raw.answers && typeof raw.answers === 'object' ? raw.answers : {}) as TestAttempt['answers'],
+      submittedAt: raw.submittedAt ? toIsoString(raw.submittedAt) : undefined,
+    });
+
+    void Promise.all(
+      toProbe.map(async (testId) => {
+        try {
+          const mySnap = await getDoc(
+            doc(db, 'rooms', activeRoomId, 'tests', testId, 'attempts', currentUid),
+          );
+          if (!active || !mySnap.exists()) return;
+          const mine = normalizeAttempt(mySnap.data(), currentUid);
+          if (mine.submitted) {
+            const allSnap = await getDocs(
+              query(
+                collection(db, 'rooms', activeRoomId, 'tests', testId, 'attempts'),
+                limit(50),
+              ),
+            );
+            if (!active) return;
+            const map: Record<string, TestAttempt> = {};
+            allSnap.forEach((aDoc) => {
+              map[aDoc.id] = normalizeAttempt(aDoc.data(), aDoc.id);
+            });
+            setAttemptsByTest((prev) => ({
+              ...prev,
+              [testId]: { ...(prev[testId] || {}), ...map },
+            }));
+          } else {
+            setAttemptsByTest((prev) => ({
+              ...prev,
+              [testId]: { ...(prev[testId] || {}), [currentUid]: mine },
+            }));
+          }
+        } catch {
+          // Ignore individual read failures (e.g., locked or offline)
+        }
+      }),
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [activeRoomId, currentUid, tasks, tests]);
 
   const cancelBrowserAuth = useCallback(() => {
     clearHandoffState();
@@ -1166,10 +1253,11 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      const nowIso = new Date().toISOString();
       const nextCompleted = { ...existingTask.completedBy };
       const markingDone = !nextCompleted[user.uid];
       if (markingDone) {
-        nextCompleted[user.uid] = new Date().toISOString();
+        nextCompleted[user.uid] = nowIso;
       } else {
         delete nextCompleted[user.uid];
       }
@@ -1177,7 +1265,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
       try {
         await updateDoc(doc(db, 'rooms', room.id, 'tasks', taskId), {
-          completedBy: nextCompleted,
+          [`completedBy.${user.uid}`]: markingDone ? nowIso : deleteField(),
           status: nextStatus,
         });
         if (markingDone) {
@@ -1453,15 +1541,52 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       const linkedTasks = tasks.filter((t) => t.linkedTestId === paper.id);
 
       try {
+        // Ensure pre-filled mocks and topic sets have a room test doc so Results never vanish for any member
+        if (!tests.some((t) => t.id === paper.id) && paper.questions.length > 0 && paper.questions.length <= 150) {
+          try {
+            await setDoc(doc(db, 'rooms', room.id, 'tests', paper.id), {
+              title: paper.title.trim().slice(0, 160),
+              source: paper.source,
+              exam: paper.exam,
+              subject: paper.subject.trim().slice(0, 80) || 'Mixed Subjects',
+              durationSeconds: Math.max(60, Math.min(14400, Math.round(paper.durationSeconds))),
+              marking: { correct: paper.marking.correct, wrong: paper.marking.wrong },
+              questions: paper.questions.slice(0, 150).map((q) => {
+                const cleanQ: Record<string, unknown> = {
+                  id: q.id,
+                  exam: q.exam,
+                  subject: q.subject,
+                  chapter: q.chapter,
+                  yearTag: q.yearTag,
+                  isStatementBased: Boolean(q.isStatementBased),
+                  qText: q.qText,
+                  options: q.options,
+                  correctIndex: q.correctIndex,
+                  explanation: q.explanation,
+                };
+                if (q.caQuarter !== undefined && q.caQuarter !== null) cleanQ.caQuarter = q.caQuarter;
+                if (q.qTextHi) cleanQ.qTextHi = q.qTextHi;
+                if (q.optionsHi) cleanQ.optionsHi = q.optionsHi;
+                return cleanQ;
+              }),
+              createdBy: user.uid,
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // Another member may have already created this test doc — safe to continue
+          }
+        }
+
         await setDoc(
           doc(db, 'rooms', room.id, 'tests', paper.id, 'attempts', user.uid),
           { ...attempt, submittedAt: serverTimestamp() },
         );
+        const completedIso = new Date().toISOString();
         for (const lt of linkedTasks) {
           if (lt.completedBy[user.uid]) continue;
-          const nextCompleted = { ...lt.completedBy, [user.uid]: new Date().toISOString() };
+          const nextCompleted = { ...lt.completedBy, [user.uid]: completedIso };
           await updateDoc(doc(db, 'rooms', room.id, 'tasks', lt.id), {
-            completedBy: nextCompleted,
+            [`completedBy.${user.uid}`]: completedIso,
             status: evaluateInstantTaskStatus(nextCompleted, room.memberIds),
           });
         }
@@ -1486,7 +1611,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [pausedAttempts, persistPaused, pushRoomNotification, pushToast, room, tasks, user],
+    [pausedAttempts, persistPaused, pushRoomNotification, pushToast, room, tasks, tests, user],
   );
 
   const addDoubtMessage = useCallback(

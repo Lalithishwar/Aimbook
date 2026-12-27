@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpRight,
   Bell,
   Check,
   CheckCircle2,
@@ -87,10 +88,7 @@ export function Home({ onNavigate }: HomeProps) {
 
   const pausedList = Object.values(pausedAttempts);
 
-  const readyTest = tests.find((t) => {
-    const map = attemptsByTest[t.id] || {};
-    return map[user.uid]?.submitted && buddies.some((b) => map[b]?.submitted);
-  });
+  const isSoloRoom = room.memberIds.length <= 1;
 
   const resolveLinkedPaper = (testId: string): TestPaper | null => {
     const inTests = tests.find((t) => t.id === testId);
@@ -101,6 +99,38 @@ export function Home({ onNavigate }: HomeProps) {
     if (inTopics) return buildTopicPaper(inTopics);
     return null;
   };
+
+  const openTaskResults = (testId: string) => {
+    setSelectedCompareTestId(testId);
+    onNavigate('compare');
+  };
+
+  const formatTaskDate = (dateKey?: string): string => {
+    if (!dateKey) return '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+    if (!m) return dateKey;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (Number.isNaN(d.getTime())) return dateKey;
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  const readyTestCandidateIds = new Set<string>([
+    ...tests.map((t) => t.id),
+    ...tasks.map((t) => t.linkedTestId).filter((id): id is string => Boolean(id)),
+    ...Object.keys(attemptsByTest),
+  ]);
+  let readyTest: { id: string; title: string; count: number } | null = null;
+  for (const tid of readyTestCandidateIds) {
+    const map = attemptsByTest[tid] || {};
+    const finishedBuddies = buddies.filter((b) => map[b]?.submitted).length;
+    if (map[user.uid]?.submitted && finishedBuddies > 0) {
+      const resolved = resolveLinkedPaper(tid);
+      if (resolved) {
+        readyTest = { id: resolved.id, title: resolved.title, count: finishedBuddies + 1 };
+        break;
+      }
+    }
+  }
 
   const handleLaunchLinkedTask = (task: RoomTask) => {
     if (!task.linkedTestId) return;
@@ -379,6 +409,16 @@ export function Home({ onNavigate }: HomeProps) {
                             {task.linkedTestId && pausedAttempts[task.linkedTestId] ? 'Resume' : 'Start Test'}
                           </button>
                         )}
+                        {isTestLinked && iDone && task.linkedTestId && (
+                          <button
+                            type="button"
+                            onClick={() => openTaskResults(task.linkedTestId!)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            View Results
+                            <ArrowUpRight className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
 
                       <div className="pl-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
@@ -420,7 +460,9 @@ export function Home({ onNavigate }: HomeProps) {
                   <AlertCircle className="w-4 h-4 text-rose-600" aria-hidden="true" />
                   Incomplete Tasks ({incompleteTasks.length})
                 </h2>
-                <span className="text-xs text-rose-700">Needs everyone to click Remove</span>
+                <span className="text-xs text-rose-700">
+                  {isSoloRoom ? 'Past 22:30 deadline' : 'Needs everyone to click Remove'}
+                </span>
               </div>
 
               <div className="bg-rose-50/60 border border-rose-200 rounded-xl divide-y divide-rose-200/70">
@@ -439,31 +481,43 @@ export function Home({ onNavigate }: HomeProps) {
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-slate-900">{task.title}</p>
                         <p className="text-xs text-slate-600 mt-1">
-                          {task.dateKey} · Deadline 22:30 · {task.exam} · {task.subject}
+                          {formatTaskDate(task.dateKey)} · Deadline 22:30 · {task.exam} · {task.subject}
                         </p>
                         <p className="text-xs text-rose-800 font-medium mt-1.5">
                           Not completed by: {missedNames.join(', ')}
                         </p>
-                        {requests.length > 0 && (
+                        {!isSoloRoom && requests.length > 0 && (
                           <p className="text-xs text-slate-600 mt-1">
                             {requests.length}/{room.memberIds.length} agreed to remove · Waiting for {waitingToRemove.join(', ')}
                           </p>
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={iRequested}
-                        onClick={() => void requestRemoveTask(task.id)}
-                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border shrink-0 whitespace-nowrap transition-colors ${
-                          iRequested
-                            ? 'bg-rose-100 border-rose-300 text-rose-800 cursor-default'
-                            : 'bg-white border-rose-300 text-rose-700 hover:bg-rose-100 cursor-pointer'
-                        }`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        {iRequested ? 'Waiting for Squad' : 'Remove'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {task.linkedTestId && (
+                          <button
+                            type="button"
+                            onClick={() => openTaskResults(task.linkedTestId!)}
+                            className="inline-flex items-center justify-center gap-1 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                          >
+                            View Results
+                            <ArrowUpRight className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={iRequested}
+                          onClick={() => void requestRemoveTask(task.id)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border shrink-0 whitespace-nowrap transition-colors ${
+                            iRequested
+                              ? 'bg-rose-100 border-rose-300 text-rose-800 cursor-default'
+                              : 'bg-white border-rose-300 text-rose-700 hover:bg-rose-100 cursor-pointer'
+                          }`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          {iRequested ? (isSoloRoom ? 'Removing...' : 'Waiting for Squad') : 'Remove'}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -471,20 +525,34 @@ export function Home({ onNavigate }: HomeProps) {
             </section>
           )}
 
-          {/* Done Together */}
+          {/* Done Together / Completed */}
           {doneTasks.length > 0 && (
             <section aria-labelledby="done-heading">
               <h2 id="done-heading" className="text-sm font-semibold text-slate-700 mb-2">
-                Done Together ({doneTasks.length})
+                {isSoloRoom ? `Completed (${doneTasks.length})` : `Done Together (${doneTasks.length})`}
               </h2>
               <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
                 {doneTasks.map((task) => (
-                  <div key={task.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-2.5">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                      <span className="text-sm text-slate-700">{task.title}</span>
+                  <div key={task.id} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="text-sm text-slate-800 font-medium">{task.title}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {formatTaskDate(task.dateKey)} · {task.exam} · {task.subject}
+                        </p>
+                      </div>
                     </div>
-                    <span className="text-xs text-slate-500 whitespace-nowrap">{task.subject}</span>
+                    {task.linkedTestId && (
+                      <button
+                        type="button"
+                        onClick={() => openTaskResults(task.linkedTestId!)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        View Results
+                        <ArrowUpRight className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -536,7 +604,7 @@ export function Home({ onNavigate }: HomeProps) {
               <p className="text-xs font-medium text-emerald-700">Ready to Compare</p>
               <h3 className="mt-1 text-sm font-semibold text-slate-900">{readyTest.title}</h3>
               <p className="mt-2 text-xs text-slate-600">
-                Both scores are unlocked. See who got what right and share tips.
+                Squad scores are unlocked ({readyTest.count} of {room.memberIds.length} submitted). See who got what right and share tips.
               </p>
               <button
                 type="button"
@@ -701,6 +769,17 @@ export function Home({ onNavigate }: HomeProps) {
                       return (
                         <option key={m.id} value={m.id} disabled={already}>
                           {m.title}
+                          {already ? ' (Already added)' : ''}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                  <optgroup label="Topic Papers">
+                    {TOPIC_PAPERS.filter((p) => taskExam === 'BOTH' || p.exam === taskExam).map((p) => {
+                      const already = isTestInTasks(p.id);
+                      return (
+                        <option key={p.id} value={p.id} disabled={already}>
+                          {p.exam} {p.subject}: {p.title}
                           {already ? ' (Already added)' : ''}
                         </option>
                       );

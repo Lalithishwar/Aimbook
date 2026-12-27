@@ -331,4 +331,102 @@ test('duplicate task prevention, automatic deduplication, and local dateKey form
   assert.equal(keptMock?.id, 'a2'); // Keeps the task with more progress
 });
 
+test('every TOPIC_PAPERS set is topic-exact with 4 unique options, no fake 2026 tags, and zero cross-topic leakage', () => {
+  const stdForbidden = /\b(time & work|profit|loss|compound interest|simple interest|trigonometry|sin\s*\(|cos\s*\(|median|mode|variance)\b/i;
+  const stdRequired = /\b(speed|distance|train|boat|stream|km\/h|m\/s|bridge|platform|pole|journey|average speed|upstream|downstream|time taken)\b/i;
+
+  for (const entry of TOPIC_PAPERS) {
+    const paper = buildTopicPaper(entry);
+    assert.equal(paper.questions.length, 10, `${entry.id} should have 10 questions`);
+    assert.equal(paper.subject, entry.subject, `${entry.id} subject mismatch`);
+
+    const seenTexts = new Set<string>();
+    for (const q of paper.questions) {
+      assert.equal(q.chapter, entry.topic, `${entry.id} has mismatched chapter ${q.chapter}`);
+      assert.equal(q.subject, entry.subject, `${entry.id} has mismatched question subject ${q.subject}`);
+      assert.equal(q.options.length, 4, `${entry.id} (${q.id}) must have 4 options`);
+      assert.ok(q.correctIndex >= 0 && q.correctIndex <= 3, `${entry.id} (${q.id}) invalid correctIndex`);
+      assert.equal(/2026/.test(q.yearTag), false, `${entry.id} (${q.id}) has fake 2026 tag: ${q.yearTag}`);
+
+      const optKeys = q.options.map((o) => o.trim().toLowerCase());
+      assert.equal(new Set(optKeys).size, 4, `${entry.id} (${q.id}) has duplicate options: ${JSON.stringify(q.options)}`);
+      assert.ok(optKeys.every((o) => o.length > 0), `${entry.id} (${q.id}) has empty option`);
+
+      const normSignature = `${q.qText.trim().toLowerCase()}||${[...optKeys].sort().join('|')}`;
+      assert.equal(seenTexts.has(normSignature), false, `${entry.id} has duplicate question: ${q.qText} (${q.options.join(', ')})`);
+      seenTexts.add(normSignature);
+
+      if (entry.topic === 'Speed, Time & Distance') {
+        assert.equal(stdForbidden.test(q.qText), false, `${entry.id} leaked unrelated topic: ${q.qText}`);
+        assert.equal(stdRequired.test(q.qText), true, `${entry.id} missing speed/distance content: ${q.qText}`);
+      }
+    }
+  }
+});
+
+test('squad task status and incomplete removal work accurately for solo, 2, 3, and 50 members', () => {
+  const nowPast = new Date('2026-12-27T10:00:00.000Z').getTime();
+  const baseTask: RoomTask = {
+    id: 't-squad',
+    title: 'Speed, Time & Distance Set 1',
+    exam: 'AFCAT',
+    subject: 'Maths',
+    proposedBy: 'u1',
+    acknowledgedBy: ['u1'],
+    completedBy: {},
+    status: 'ACTIVE',
+    dateKey: '2026-12-26',
+    deadlineAt: '2026-12-26T22:30:00.000Z',
+    linkedTestId: 'topic-afcat-maths-speed-time-distance-1',
+    removalRequests: [],
+    createdAt: '2026-12-26T09:00:00.000Z',
+  };
+
+  // Solo (1 member)
+  assert.equal(evaluateInstantTaskStatus({}, ['u1']), 'ACTIVE');
+  assert.equal(evaluateInstantTaskStatus({ u1: '2026-12-26T12:00:00Z' }, ['u1']), 'DONE');
+  assert.equal(isTaskIncomplete(baseTask, ['u1'], nowPast), true);
+  assert.equal(canRemoveIncompleteTask({ ...baseTask, removalRequests: ['u1'] }, ['u1']), true);
+
+  // 2 members
+  assert.equal(evaluateInstantTaskStatus({ u1: 't1' }, ['u1', 'u2']), 'ACTIVE');
+  assert.equal(evaluateInstantTaskStatus({ u1: 't1', u2: 't2' }, ['u1', 'u2']), 'DONE');
+
+  // 3 members (e.g., all 3 attempt or 2 of 3 attempt)
+  const three = ['u1', 'u2', 'u3'];
+  assert.equal(evaluateInstantTaskStatus({ u1: 't1', u2: 't2' }, three), 'ACTIVE');
+  assert.equal(evaluateInstantTaskStatus({ u1: 't1', u2: 't2', u3: 't3' }, three), 'DONE');
+  assert.equal(
+    isTaskIncomplete({ ...baseTask, completedBy: { u1: 't1', u2: 't2' } }, three, nowPast),
+    true,
+  );
+  assert.equal(
+    canRemoveIncompleteTask({ ...baseTask, removalRequests: ['u1', 'u2'] }, three),
+    false,
+  );
+  assert.equal(
+    canRemoveIncompleteTask({ ...baseTask, removalRequests: three }, three),
+    true,
+  );
+
+  // 50 members
+  const fifty = Array.from({ length: 50 }, (_, i) => `u${i + 1}`);
+  const fortyNineDone = Object.fromEntries(fifty.slice(0, 49).map((id) => [id, '2026-12-26T12:00:00Z']));
+  const fiftyDone = Object.fromEntries(fifty.map((id) => [id, '2026-12-26T12:00:00Z']));
+  assert.equal(evaluateInstantTaskStatus(fortyNineDone, fifty), 'ACTIVE');
+  assert.equal(evaluateInstantTaskStatus(fiftyDone, fifty), 'DONE');
+  assert.equal(
+    isTaskIncomplete({ ...baseTask, completedBy: fortyNineDone }, fifty, nowPast),
+    true,
+  );
+  assert.equal(
+    canRemoveIncompleteTask({ ...baseTask, removalRequests: fifty.slice(0, 49) }, fifty),
+    false,
+  );
+  assert.equal(
+    canRemoveIncompleteTask({ ...baseTask, removalRequests: fifty }, fifty),
+    true,
+  );
+});
+
 

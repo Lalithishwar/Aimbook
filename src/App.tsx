@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { AimbookLogo } from './components/AimbookLogo';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AvatarImage } from './components/AvatarImage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/PWAInstallButton';
@@ -336,6 +337,7 @@ function AimbookShell() {
       </nav>
 
       <TopAlertBanner />
+      <AppUpdateBanner />
       <ToastStack />
       <OfflineBanner />
     </div>

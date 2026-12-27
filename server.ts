@@ -4,10 +4,15 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { GoogleGenAI } from '@google/genai';
+import { cert, getApps as getAdminApps, initializeApp as initializeAdminApp, type App as AdminApp } from 'firebase-admin/app';
+import { getAuth as getAdminAuth } from 'firebase-admin/auth';
+import { FieldValue, getFirestore as getAdminFirestore } from 'firebase-admin/firestore';
+import { getMessaging as getAdminMessaging } from 'firebase-admin/messaging';
 import { createServer as createViteServer } from 'vite';
 import { SEED_ANNOUNCEMENTS, SEED_QUESTIONS, SEED_TESTS } from './src/data/seedData';
 import type {
   AdminAnnouncement,
+  AppUpdateInfo,
   ExamMode,
   PlatformSettings,
   Question,
@@ -65,6 +70,13 @@ function defaultStore(): ServerStore {
       dailyAiLimitPerRoom: 5,
       defaultExamMode: 'AFCAT',
       maintenanceBanner: '',
+      appUpdate: {
+        latestVersion: '1.0.0',
+        latestVersionCode: 1,
+        apkDownloadUrl: '',
+        releaseNotes: '',
+        forceUpdate: false,
+      },
     },
   };
 }
@@ -88,6 +100,16 @@ function loadStore(): ServerStore {
             ...fallback.settings,
             ...raw.settings,
             defaultExamMode: normalizeExam(raw.settings.defaultExamMode),
+            appUpdate: raw.settings.appUpdate
+              ? {
+                  latestVersion: raw.settings.appUpdate.latestVersion || '1.0.0',
+                  latestVersionCode: Math.max(1, Math.round(Number(raw.settings.appUpdate.latestVersionCode) || 1)),
+                  apkDownloadUrl: raw.settings.appUpdate.apkDownloadUrl || '',
+                  releaseNotes: raw.settings.appUpdate.releaseNotes || '',
+                  forceUpdate: Boolean(raw.settings.appUpdate.forceUpdate),
+                  updatedAt: raw.settings.appUpdate.updatedAt,
+                }
+              : fallback.settings.appUpdate,
           }
         : fallback.settings;
       return {
@@ -236,6 +258,72 @@ function getGeminiClient(): GoogleGenAI | null {
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+// --- Firebase Admin Push Client (Server-Side Only) ---
+let cachedAdminApp: AdminApp | null | undefined;
+let cachedFirestoreDbId: string | null = null;
+const pushCooldownMap = new Map<string, number>();
+
+function getFirebaseDatabaseId(): string {
+  if (cachedFirestoreDbId) return cachedFirestoreDbId;
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as { firestoreDatabaseId?: string };
+    cachedFirestoreDbId = parsed.firestoreDatabaseId || '(default)';
+  } catch {
+    cachedFirestoreDbId = '(default)';
+  }
+  return cachedFirestoreDbId;
+}
+
+function getFirebaseAdmin(): {
+  auth: ReturnType<typeof getAdminAuth>;
+  db: ReturnType<typeof getAdminFirestore>;
+  messaging: ReturnType<typeof getAdminMessaging>;
+} | null {
+  if (cachedAdminApp === undefined) {
+    const existing = getAdminApps();
+    if (existing.length > 0) {
+      cachedAdminApp = existing[0];
+    } else {
+      const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+      if (!rawJson) {
+        cachedAdminApp = null;
+      } else {
+        try {
+          const serviceAccount = JSON.parse(rawJson);
+          cachedAdminApp = initializeAdminApp({
+            credential: cert(serviceAccount),
+            projectId: serviceAccount.project_id,
+          });
+        } catch (err) {
+          console.error('Invalid FIREBASE_SERVICE_ACCOUNT_JSON:', err instanceof Error ? err.message : err);
+          cachedAdminApp = null;
+        }
+      }
+    }
+  }
+  if (!cachedAdminApp) return null;
+  const dbId = getFirebaseDatabaseId();
+  return {
+    auth: getAdminAuth(cachedAdminApp),
+    db: dbId === '(default)' ? getAdminFirestore(cachedAdminApp) : getAdminFirestore(cachedAdminApp, dbId),
+    messaging: getAdminMessaging(cachedAdminApp),
+  };
+}
+
+const VALID_PUSH_TYPES = new Set(['NUDGE', 'COMPLETION', 'TASK_PROPOSAL', 'TEST_PUBLISHED']);
+
+const PREF_BY_PUSH_TYPE: Record<string, 'nudge' | 'completion' | 'taskProposal'> = {
+  NUDGE: 'nudge',
+  COMPLETION: 'completion',
+  TASK_PROPOSAL: 'taskProposal',
+  TEST_PUBLISHED: 'taskProposal',
+};
+
+function isSafePushId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 }
 
 async function startServer() {
@@ -604,13 +692,52 @@ async function startServer() {
     res.json({ deleted: true, id });
   });
 
+  app.get('/api/app/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const current = store.settings.appUpdate ?? {
+      latestVersion: '1.0.0',
+      latestVersionCode: 1,
+      apkDownloadUrl: '',
+      releaseNotes: '',
+      forceUpdate: false,
+    };
+    res.json(current);
+  });
+
   app.put('/api/admin/settings', requireAdmin, (req, res) => {
+    const rawUpdate = (req.body?.appUpdate && typeof req.body.appUpdate === 'object'
+      ? req.body.appUpdate
+      : {}) as Partial<AppUpdateInfo>;
+    const rawUrl = sanitizeString(rawUpdate.apkDownloadUrl, 500);
+    if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:') {
+          res.status(400).json({ error: 'APK download link must start with https://' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'Enter a valid HTTPS APK download link.' });
+        return;
+      }
+    }
+
+    const appUpdate: AppUpdateInfo = {
+      latestVersion: sanitizeString(rawUpdate.latestVersion, 32) || store.settings.appUpdate?.latestVersion || '1.0.0',
+      latestVersionCode: Math.max(1, Math.min(99999, Math.round(Number(rawUpdate.latestVersionCode) || 1))),
+      apkDownloadUrl: rawUrl,
+      releaseNotes: sanitizeString(rawUpdate.releaseNotes, 400),
+      forceUpdate: Boolean(rawUpdate.forceUpdate),
+      updatedAt: new Date().toISOString(),
+    };
+
     const next: PlatformSettings = {
       appName: sanitizeString(req.body?.appName, 40) || 'Aimbook',
       allowAiGeneration: Boolean(req.body?.allowAiGeneration ?? store.settings.allowAiGeneration),
       dailyAiLimitPerRoom: Math.min(25, Math.max(1, Number(req.body?.dailyAiLimitPerRoom) || 5)),
       defaultExamMode: normalizeExam(req.body?.defaultExamMode),
       maintenanceBanner: sanitizeString(req.body?.maintenanceBanner, 240),
+      appUpdate,
     };
     store.settings = next;
     saveStore();
@@ -813,6 +940,200 @@ async function startServer() {
       const msg = error instanceof Error ? error.message : 'Gemini request failed.';
       console.error('AI test generation error:', msg);
       res.status(502).json({ error: msg });
+    }
+  });
+
+  // --- Background Push Notification Endpoints (Swiggy/Zomato-style FCM alerts) ---
+  app.get('/api/push/status', (_req, res) => {
+    res.json({ configured: Boolean(getFirebaseAdmin()) });
+  });
+
+  app.post('/api/push/send', async (req, res) => {
+    const admin = getFirebaseAdmin();
+    if (!admin) {
+      res.json({ configured: false, sent: 0, failed: 0 });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    const idToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    let callerUid: string;
+    try {
+      const decoded = await admin.auth.verifyIdToken(idToken);
+      callerUid = decoded.uid;
+    } catch {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const roomId = body.roomId;
+    const type = typeof body.type === 'string' ? body.type : '';
+    const title = sanitizeString(body.title, 80) || 'Aimbook';
+    const message = sanitizeString(body.message, 280);
+    const toUidRaw = body.toUid;
+
+    if (!isSafePushId(roomId) || !VALID_PUSH_TYPES.has(type) || !message) {
+      res.status(400).json({ error: 'Invalid notification payload.' });
+      return;
+    }
+    if (toUidRaw !== undefined && toUidRaw !== null && !isSafePushId(toUidRaw)) {
+      res.status(400).json({ error: 'Invalid recipient.' });
+      return;
+    }
+
+    const targetUid = typeof toUidRaw === 'string' ? toUidRaw : null;
+    if (targetUid && type === 'NUDGE') {
+      const key = `${callerUid}:${targetUid}`;
+      const now = Date.now();
+      const last = pushCooldownMap.get(key) || 0;
+      if (now - last < 4000) {
+        res.status(429).json({ error: 'Please wait a few seconds before reminding again.' });
+        return;
+      }
+      pushCooldownMap.set(key, now);
+    }
+
+    try {
+      const roomSnap = await admin.db.collection('rooms').doc(roomId).get();
+      if (!roomSnap.exists) {
+        res.status(404).json({ error: 'Room not found.' });
+        return;
+      }
+      const memberIds = Array.isArray(roomSnap.data()?.memberIds)
+        ? (roomSnap.data()!.memberIds as string[])
+        : [];
+      if (!memberIds.includes(callerUid)) {
+        res.status(403).json({ error: 'Not a member of this room.' });
+        return;
+      }
+
+      const recipientUids = targetUid
+        ? memberIds.filter((uid) => uid === targetUid && uid !== callerUid)
+        : memberIds.filter((uid) => uid !== callerUid);
+
+      if (recipientUids.length === 0) {
+        res.json({ configured: true, sent: 0, failed: 0 });
+        return;
+      }
+
+      const prefKey = PREF_BY_PUSH_TYPE[type] || 'nudge';
+      const tokenEntries: Array<{ uid: string; token: string }> = [];
+      const seenTokens = new Set<string>();
+
+      const userSnaps = await Promise.all(
+        recipientUids.map((uid) => admin.db.collection('users').doc(uid).get()),
+      );
+      for (const snap of userSnaps) {
+        if (!snap.exists) continue;
+        const data = snap.data() || {};
+        const prefs = (data.notifPrefs && typeof data.notifPrefs === 'object'
+          ? data.notifPrefs
+          : {}) as Record<string, unknown>;
+        if (prefs[prefKey] === false) continue;
+        const tokens = Array.isArray(data.fcmTokens) ? data.fcmTokens : [];
+        for (const t of tokens) {
+          if (typeof t === 'string' && t.length > 20 && !seenTokens.has(t)) {
+            seenTokens.add(t);
+            tokenEntries.push({ uid: snap.id, token: t });
+          }
+        }
+      }
+
+      if (tokenEntries.length === 0) {
+        res.json({ configured: true, sent: 0, failed: 0 });
+        return;
+      }
+
+      const sendResult = await admin.messaging.sendEachForMulticast({
+        tokens: tokenEntries.map((e) => e.token),
+        notification: {
+          title,
+          body: message,
+        },
+        data: {
+          roomId,
+          type,
+          title,
+          body: message,
+        },
+        android: {
+          priority: 'high',
+          notification: {
+            channelId: 'aimbook_reminders',
+            sound: 'default',
+            defaultVibrateTimings: true,
+            visibility: 'public',
+            icon: 'ic_stat_aimbook',
+            color: '#1D4ED8',
+            tag: type,
+          },
+        },
+        apns: {
+          payload: {
+            aps: {
+              alert: { title, body: message },
+              sound: 'default',
+              badge: 1,
+            },
+          },
+        },
+        webpush: {
+          headers: { Urgency: 'high' },
+          notification: {
+            title,
+            body: message,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            tag: type,
+            renotify: true,
+            vibrate: [200, 100, 200],
+          },
+        },
+      });
+
+      // Automatically prune dead/unregistered device tokens
+      const staleByUid = new Map<string, string[]>();
+      sendResult.responses.forEach((resp, idx) => {
+        if (!resp.success && resp.error) {
+          const code = resp.error.code;
+          if (
+            code === 'messaging/registration-token-not-registered' ||
+            code === 'messaging/invalid-registration-token'
+          ) {
+            const entry = tokenEntries[idx];
+            const list = staleByUid.get(entry.uid) || [];
+            list.push(entry.token);
+            staleByUid.set(entry.uid, list);
+          }
+        }
+      });
+
+      if (staleByUid.size > 0) {
+        await Promise.all(
+          Array.from(staleByUid.entries()).map(([uid, badTokens]) =>
+            admin.db
+              .collection('users')
+              .doc(uid)
+              .update({ fcmTokens: FieldValue.arrayRemove(...badTokens) })
+              .catch(() => {}),
+          ),
+        );
+      }
+
+      res.json({
+        configured: true,
+        sent: sendResult.successCount,
+        failed: sendResult.failureCount,
+      });
+    } catch (err) {
+      console.error('Push send error:', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not dispatch push notification.' });
     }
   });
 

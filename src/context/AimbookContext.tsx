@@ -43,7 +43,14 @@ import {
   signInWithGoogleSmart,
   signOutSmart,
 } from '../firebase/authHelper';
-import { showBrowserNotification } from '../firebase/notifications';
+import {
+  listenForNativePushEvents,
+  requestNotificationPermissionAndToken,
+  sendRoomPushAlert,
+  showBrowserNotification,
+  syncExistingPushToken,
+  type PushRegistrationResult,
+} from '../firebase/notifications';
 import { SEED_ANNOUNCEMENTS, SEED_QUESTIONS } from '../data/seedData';
 import { DEFAULT_AVATAR, isValidAvatarUrl } from '../utils/profileAvatars';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
@@ -120,11 +127,12 @@ interface AimbookContextValue {
   signInWithGoogle: () => Promise<void>;
   cancelBrowserAuth: () => void;
   signOut: () => Promise<void>;
-  createRoom: (name: string) => Promise<void>;
+  createRoom: (name: string) => Promise<string | null>;
   joinRoomByCode: (code: string) => Promise<string | null>;
   leaveRoomPermanently: () => Promise<void>;
   setExamMode: (mode: ExamMode) => Promise<void>;
   updateNotifPrefs: (prefs: Partial<NotifPrefs>) => Promise<void>;
+  registerDevicePush: () => Promise<PushRegistrationResult>;
   updateUserProfile: (updates: { name: string; photoURL: string }) => Promise<boolean>;
   proposeTask: (
     title: string,
@@ -230,6 +238,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   const topAlertTimerRef = useRef<number | null>(null);
   const pendingTaskKeysRef = useRef<Set<string>>(new Set());
   const nudgeCooldownRef = useRef<Record<string, number>>({});
+  const savedPushTokenRef = useRef<string | null>(null);
   const retestBusyRef = useRef(false);
   const globalTestsRef = useRef<TestPaper[]>([]);
 
@@ -652,6 +661,47 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const saveDevicePushToken = useCallback(async (uid: string, token: string) => {
+    if (!token || token.length < 20 || savedPushTokenRef.current === `${uid}:${token}`) return;
+    try {
+      await updateDoc(doc(db, 'users', uid), {
+        fcmTokens: arrayUnion(token),
+        updatedAt: serverTimestamp(),
+      });
+      savedPushTokenRef.current = `${uid}:${token}`;
+    } catch {
+      // Non-blocking: ignore if user hit token limit or went offline
+    }
+  }, []);
+
+  const registerDevicePush = useCallback(async (): Promise<PushRegistrationResult> => {
+    const res = await requestNotificationPermissionAndToken();
+    if (res.token && currentUid) {
+      await saveDevicePushToken(currentUid, res.token);
+    }
+    return res;
+  }, [currentUid, saveDevicePushToken]);
+
+  useEffect(() => {
+    if (!currentUid) return;
+    const stopNativePush = listenForNativePushEvents({
+      onToken: (token) => {
+        void saveDevicePushToken(currentUid, token);
+      },
+      onForegroundNotification: (title, body) => {
+        triggerTopAlert(title, body, true);
+      },
+    });
+    void syncExistingPushToken().then((webToken) => {
+      if (webToken) {
+        void saveDevicePushToken(currentUid, webToken);
+      }
+    });
+    return () => {
+      stopNativePush();
+    };
+  }, [currentUid, saveDevicePushToken, triggerTopAlert]);
+
   const pushRoomNotification = useCallback(
     async (
       targetRoomId: string,
@@ -661,27 +711,43 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     ) => {
       if (!user) return;
       const nId = `n-${Date.now()}`;
+      const cleanMessage = message.slice(0, 280);
       try {
         await setDoc(doc(db, 'rooms', targetRoomId, 'notifications', nId), {
           type,
           fromUid: user.uid,
           fromName: user.name,
           toUid: toUid ?? null,
-          message: message.slice(0, 300),
+          message: cleanMessage,
           createdAt: serverTimestamp(),
         });
       } catch (err) {
         console.warn('Notification dispatch skipped:', err);
       }
+      const pushTitle =
+        type === 'NUDGE'
+          ? 'Aimbook Reminder'
+          : type === 'TASK_PROPOSAL'
+            ? 'New Squad Task'
+            : type === 'TEST_PUBLISHED'
+              ? 'New Squad Test'
+              : 'Squad Update';
+      void sendRoomPushAlert({
+        roomId: targetRoomId,
+        type,
+        title: pushTitle,
+        message: cleanMessage,
+        toUid,
+      });
     },
     [user],
   );
 
   const createRoom = useCallback(
-    async (name: string) => {
-      if (!user) return;
+    async (name: string): Promise<string | null> => {
+      if (!user) return 'Sign in first.';
       const trimmed = name.trim().slice(0, 80);
-      if (!trimmed) return;
+      if (!trimmed) return 'Enter a name for your Squad.';
       const newRoomId = `room-${Date.now()}`;
       const code = generateInviteCode();
       try {
@@ -700,8 +766,14 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
         });
         setUser((prev) => (prev ? { ...prev, activeRoomId: newRoomId } : prev));
         pushToast(`Created ${trimmed}. Share invite code ${code}.`, 'success');
+        return null;
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `rooms/${newRoomId}`);
+        console.error('Create room error:', err);
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('offline') || msg.includes('network')) {
+          return 'You appear to be offline. Check your internet and try again.';
+        }
+        return 'Could not create the room right now. Please try again.';
       }
     },
     [pushToast, user],
@@ -710,30 +782,46 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   const joinRoomByCode = useCallback(
     async (rawCode: string): Promise<string | null> => {
       if (!user) return 'Sign in first.';
-      const code = rawCode.trim().toUpperCase();
-      if (!/^[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(code)) {
-        return 'Enter a valid invite code like AF7-K92.';
+      const stripped = rawCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (stripped.length !== 6) {
+        return 'Enter a valid 6-character invite code like AF7-K92.';
       }
+      const code = `${stripped.slice(0, 3)}-${stripped.slice(3, 6)}`;
       try {
         const snap = await getDocs(
           query(collection(db, 'rooms'), where('inviteCode', '==', code), limit(1)),
         );
         if (snap.empty) return 'Invite code not found. Double-check the 6-character code.';
         const target = snap.docs[0];
-        await updateDoc(doc(db, 'rooms', target.id), {
-          memberIds: arrayUnion(user.uid),
-          [`members.${user.uid}`]: { name: user.name, photoURL: user.photoURL },
-          lastActivityAt: serverTimestamp(),
-        });
+        const targetData = target.data();
+        const currentMembers = Array.isArray(targetData.memberIds) ? targetData.memberIds : [];
+        if (!currentMembers.includes(user.uid)) {
+          if (currentMembers.length >= 50) {
+            return 'This Squad room is full (max 50 members).';
+          }
+          await updateDoc(doc(db, 'rooms', target.id), {
+            memberIds: arrayUnion(user.uid),
+            [`members.${user.uid}`]: { name: user.name, photoURL: user.photoURL },
+            lastActivityAt: serverTimestamp(),
+          });
+        }
         await updateDoc(doc(db, 'users', user.uid), {
           activeRoomId: target.id,
           updatedAt: serverTimestamp(),
         });
         setUser((prev) => (prev ? { ...prev, activeRoomId: target.id } : prev));
-        pushToast(`Joined ${target.data().name}`, 'success');
+        pushToast(`Joined ${targetData.name || 'Squad Room'}`, 'success');
         return null;
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, 'rooms');
+        console.error('Join room error:', err);
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          return 'Could not join right now due to room permissions. Please try again in a moment.';
+        }
+        if (msg.includes('offline') || msg.includes('network')) {
+          return 'You appear to be offline. Check your internet and try again.';
+        }
+        return 'Could not join the room. Check the code and try again.';
       }
     },
     [pushToast, user],
@@ -1419,6 +1507,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       leaveRoomPermanently,
       setExamMode,
       updateNotifPrefs,
+      registerDevicePush,
       updateUserProfile,
       proposeTask,
       isTestInTasks,
@@ -1477,6 +1566,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       pushToast,
       questionBank,
       refreshCatalog,
+      registerDevicePush,
       requestRemoveTask,
       resumePausedExam,
       room,

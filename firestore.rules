@@ -69,7 +69,7 @@ service cloud.firestore {
         data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
         data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 12 &&
         data.inviteCode.matches('^[A-Z0-9]{3}-[A-Z0-9]{3}$') &&
-        data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 10 &&
+        data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 50 &&
         data.memberIds[0] is string &&
         data.members is map &&
         data.sharedStreak is number && data.sharedStreak >= 0 && data.sharedStreak <= 10000;
@@ -82,7 +82,7 @@ service cloud.firestore {
         data.exam in ['AFCAT', 'CDS', 'BOTH'] &&
         data.subject is string && data.subject.size() > 0 && data.subject.size() <= 80 &&
         isValidId(data.proposedBy) &&
-        data.acknowledgedBy is list && data.acknowledgedBy.size() <= 10 &&
+        data.acknowledgedBy is list && data.acknowledgedBy.size() <= 50 &&
         (data.acknowledgedBy.size() == 0 || data.acknowledgedBy[0] is string) &&
         data.completedBy is map &&
         data.status in ['PROPOSED', 'ACTIVE', 'DONE'] &&
@@ -90,7 +90,7 @@ service cloud.firestore {
         (!('deadlineAt' in data) || (data.deadlineAt is string && data.deadlineAt.size() <= 40)) &&
         (!('linkedTestId' in data) || data.linkedTestId == null || isValidId(data.linkedTestId)) &&
         (!('linkedTestTitle' in data) || data.linkedTestTitle == null || (data.linkedTestTitle is string && data.linkedTestTitle.size() <= 160)) &&
-        (!('removalRequests' in data) || (data.removalRequests is list && data.removalRequests.size() <= 10));
+        (!('removalRequests' in data) || (data.removalRequests is list && data.removalRequests.size() <= 50));
     }
 
     function isValidTest(data) {
@@ -185,7 +185,12 @@ service cloud.firestore {
     // Permanent Equal-Power Rooms
     match /rooms/{roomId} {
       allow get: if isValidId(roomId) && (isAdmin() || (isSignedIn() && request.auth.uid in existing().memberIds));
-      allow list: if isSignedIn() && (isAdmin() || request.auth.uid in existing().memberIds);
+      // Allow single-doc invite-code lookup (limit == 1) so signed-in friends can join rooms without listing all rooms.
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        request.auth.uid in existing().memberIds ||
+        (request.query.limit != null && request.query.limit == 1)
+      );
       allow create: if isValidId(roomId) && isVerified() && isValidRoom(incoming()) &&
         request.auth.uid in incoming().memberIds &&
         incoming().memberIds.size() == 1 &&
@@ -199,7 +204,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'memberIds', 'members', 'sharedStreak', 'lastActivityAt'])) ||
           // Action: Join room via invite (must add only self)
           (!(request.auth.uid in existing().memberIds) &&
-            existing().memberIds.size() < 10 &&
+            existing().memberIds.size() < 50 &&
             request.auth.uid in incoming().memberIds &&
             incoming().memberIds.size() == existing().memberIds.size() + 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'members', 'lastActivityAt']))

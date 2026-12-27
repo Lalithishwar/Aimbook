@@ -15,23 +15,42 @@ export function RoomSetup() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!roomName.trim()) {
       setError('Enter a name for your Squad.');
       return;
     }
     setSubmitting(true);
     setError(null);
-    await createRoom(roomName);
-    setSubmitting(false);
+    try {
+      const err = await createRoom(roomName);
+      if (err) setError(err);
+    } catch {
+      setError('Could not create the room right now. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     setError(null);
-    const err = await joinRoomByCode(inviteCode);
-    if (err) setError(err);
-    setSubmitting(false);
+    try {
+      const err = await joinRoomByCode(inviteCode);
+      if (err) setError(err);
+    } catch {
+      setError('Could not join the room right now. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleInviteChange = (raw: string) => {
+    const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+    setInviteCode(clean.length > 3 ? `${clean.slice(0, 3)}-${clean.slice(3)}` : clean);
+    if (error) setError(null);
   };
 
   return (
@@ -176,11 +195,17 @@ export function RoomSetup() {
                 <input
                   id="invite-code"
                   type="text"
+                  autoComplete="off"
+                  autoCapitalize="characters"
                   value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  onChange={(e) => handleInviteChange(e.target.value)}
                   placeholder="AF7-K92"
+                  maxLength={7}
                   className="w-full px-3.5 py-2.5 text-sm font-mono tracking-wider uppercase border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
                 />
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Dash is added automatically — paste or type the 6 characters.
+                </p>
               </div>
               {error && <p role="alert" className="text-xs text-rose-600">{error}</p>}
               <div className="flex items-center justify-between pt-2">

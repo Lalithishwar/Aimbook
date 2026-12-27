@@ -177,10 +177,20 @@ export interface AdminAnnouncement {
   createdAt: string;
 }
 
+export interface AppUpdateInfo {
+  latestVersion: string;
+  latestVersionCode: number;
+  apkDownloadUrl: string;
+  releaseNotes: string;
+  forceUpdate: boolean;
+  updatedAt?: string;
+}
+
 export interface PlatformSettings {
   appName: string;
   allowAiGeneration: boolean;
   dailyAiLimitPerRoom: number;
   defaultExamMode: ExamMode;
   maintenanceBanner: string;
+  appUpdate?: AppUpdateInfo;
 }

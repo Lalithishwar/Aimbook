@@ -1,11 +1,13 @@
-import { useState } from 'react';
-import { ArrowLeft, Bell, Copy, LogOut, Shield, ShieldAlert, Smartphone, Volume2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ArrowLeft, Bell, Copy, Download, LogOut, RefreshCw, Shield, ShieldAlert, Smartphone, Volume2 } from 'lucide-react';
+import { fetchAvailableAppUpdate, openApkDownloadUrl } from '../components/AppUpdateBanner';
 import { HardExitModal } from '../components/HardExitModal';
 import { ProfileEditor } from '../components/ProfileEditor';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { APP_VERSION, APP_VERSION_CODE } from '../config/appVersion';
 import { useAimbook } from '../context/AimbookContext';
-import { requestNotificationPermissionAndToken } from '../firebase/notifications';
-import type { NavTab } from '../types';
+import { fetchPushServerStatus } from '../firebase/notifications';
+import type { AppUpdateInfo, NavTab } from '../types';
 
 interface SettingsProps {
   onNavigate: (tab: NavTab) => void;
@@ -17,6 +19,7 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
     user,
     room,
     updateNotifPrefs,
+    registerDevicePush,
     leaveRoomPermanently,
     signOut,
     triggerTopAlert,
@@ -25,7 +28,33 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
 
   const [showHardExit, setShowHardExit] = useState(false);
   const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const [pushServerReady, setPushServerReady] = useState<boolean | null>(null);
   const [enablingPush, setEnablingPush] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [foundUpdate, setFoundUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetchPushServerStatus().then(setPushServerReady);
+  }, []);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateMsg(null);
+    try {
+      const info = await fetchAvailableAppUpdate();
+      if (info) {
+        setFoundUpdate(info);
+        setUpdateMsg(`New version v${info.latestVersion} is ready to download.`);
+      } else {
+        setFoundUpdate(null);
+        setUpdateMsg(`You are on the latest version (v${APP_VERSION}).`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   if (!user || !room) return null;
 
@@ -33,14 +62,20 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
     if (enablingPush) return;
     setEnablingPush(true);
     try {
-      const res = await requestNotificationPermissionAndToken();
+      const res = await registerDevicePush();
       if (res.permission === 'granted') {
-        setPushStatus('Notifications turned on for this device.');
+        if (res.mode === 'native') {
+          setPushStatus('Lock-screen alerts turned on for this Android phone.');
+        } else if (res.token) {
+          setPushStatus('Lock-screen alerts turned on for this device.');
+        } else {
+          setPushStatus('In-app alerts turned on. Add your VAPID key to enable closed-app web alerts.');
+        }
         pushToast('Notifications turned on.', 'success');
       } else if (res.permission === 'denied') {
-        setPushStatus('Notifications are blocked in your browser settings.');
+        setPushStatus('Notifications are blocked. Allow notifications for Aimbook in phone Settings.');
       } else {
-        setPushStatus('Push notifications are not available in this browser.');
+        setPushStatus('Push notifications are not available on this device.');
       }
     } finally {
       setEnablingPush(false);
@@ -138,11 +173,40 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
           This repo includes an automatic GitHub Actions workflow (<span className="font-mono text-slate-800">.github/workflows/build-apk.yml</span>) that builds the Android APK every time you push to GitHub.
         </p>
         <ol className="text-xs text-slate-700 space-y-1.5 list-decimal list-inside pt-1">
-          <li>Push this project to your GitHub repository (no extra secrets or SHA-1 setup needed).</li>
-          <li>Open the <span className="font-semibold">Actions</span> tab in GitHub and select the latest run.</li>
-          <li>Download <span className="font-mono font-semibold text-slate-900">Aimbook-APK</span> from Artifacts and install it on your phone.</li>
+          <li>Push this project to your GitHub repository (no SHA-1 setup needed).</li>
+          <li>For closed-app lock-screen reminders on Android, add your Firebase <span className="font-mono">google-services.json</span> as a GitHub Secret named <span className="font-mono">GOOGLE_SERVICES_JSON</span>.</li>
+          <li>Open the <span className="font-semibold">Actions</span> tab in GitHub and download <span className="font-mono font-semibold text-slate-900">Aimbook-APK</span> from Artifacts.</li>
           <li>Tap <span className="font-semibold">Sign in with Google</span> in the app — it opens the website in your browser and logs you right back in automatically.</li>
         </ol>
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium text-slate-800">
+              Installed version: <span className="font-mono">v{APP_VERSION}</span> (Build {APP_VERSION_CODE})
+            </p>
+            {updateMsg && <p className="text-xs text-slate-600 mt-0.5">{updateMsg}</p>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {foundUpdate && (
+              <button
+                type="button"
+                onClick={() => void openApkDownloadUrl(foundUpdate.apkDownloadUrl)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Update to v{foundUpdate.latestVersion}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => void handleCheckUpdate()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} aria-hidden="true" />
+              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+            </button>
+          </div>
+        </div>
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <p className="text-xs text-slate-500">Or install straight from your browser right now:</p>
           <PWAInstallButton />
@@ -155,7 +219,7 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
           <div>
             <h2 className="text-base font-semibold text-slate-900">Alerts &amp; Sound</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Reminders play a 1-second sound and pop up at the top of your screen.
+              Receive lock-screen reminders even when Aimbook is closed, plus a 1-second sound inside the app.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -184,7 +248,12 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
             </button>
           </div>
         </div>
-        {pushStatus && <p className="text-xs text-slate-600">{pushStatus}</p>}
+        {pushStatus && <p className="text-xs text-slate-700 font-medium">{pushStatus}</p>}
+        {pushServerReady === false && (
+          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+            Closed-app push alerts need <span className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</span> added in server Secrets (and <span className="font-mono">GOOGLE_SERVICES_JSON</span> in GitHub Secrets for the Android APK).
+          </p>
+        )}
 
         <div className="divide-y divide-slate-100">
           {(

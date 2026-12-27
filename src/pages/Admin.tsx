@@ -1010,6 +1010,138 @@ export function Admin({ onBack }: AdminProps) {
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
           </div>
+
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">Android App Update Prompt</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                When you publish a newer APK (e.g., on GitHub Releases), set the version and link below. Every installed phone will see an Update Available button automatically.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="upd-ver" className="block text-xs font-medium text-slate-700 mb-1">
+                  Latest Version
+                </label>
+                <input
+                  id="upd-ver"
+                  type="text"
+                  value={settings.appUpdate?.latestVersion || '1.0.0'}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      appUpdate: {
+                        latestVersion: e.target.value,
+                        latestVersionCode: settings.appUpdate?.latestVersionCode || 1,
+                        apkDownloadUrl: settings.appUpdate?.apkDownloadUrl || '',
+                        releaseNotes: settings.appUpdate?.releaseNotes || '',
+                        forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                      },
+                    })
+                  }
+                  placeholder="1.1.0"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label htmlFor="upd-code" className="block text-xs font-medium text-slate-700 mb-1">
+                  Build Number (Version Code)
+                </label>
+                <input
+                  id="upd-code"
+                  type="number"
+                  min={1}
+                  max={99999}
+                  value={settings.appUpdate?.latestVersionCode || 1}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      appUpdate: {
+                        latestVersion: settings.appUpdate?.latestVersion || '1.0.0',
+                        latestVersionCode: Number(e.target.value) || 1,
+                        apkDownloadUrl: settings.appUpdate?.apkDownloadUrl || '',
+                        releaseNotes: settings.appUpdate?.releaseNotes || '',
+                        forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                      },
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="upd-url" className="block text-xs font-medium text-slate-700 mb-1">
+                Direct APK Download URL (HTTPS)
+              </label>
+              <input
+                id="upd-url"
+                type="url"
+                value={settings.appUpdate?.apkDownloadUrl || ''}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    appUpdate: {
+                      latestVersion: settings.appUpdate?.latestVersion || '1.0.0',
+                      latestVersionCode: settings.appUpdate?.latestVersionCode || 1,
+                      apkDownloadUrl: e.target.value,
+                      releaseNotes: settings.appUpdate?.releaseNotes || '',
+                      forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                    },
+                  })
+                }
+                placeholder="https://github.com/Lalithishwar/Aimbook/releases/latest/download/Aimbook.apk"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="upd-notes" className="block text-xs font-medium text-slate-700 mb-1">
+                What&apos;s New Notes
+              </label>
+              <textarea
+                id="upd-notes"
+                rows={2}
+                value={settings.appUpdate?.releaseNotes || ''}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    appUpdate: {
+                      latestVersion: settings.appUpdate?.latestVersion || '1.0.0',
+                      latestVersionCode: settings.appUpdate?.latestVersionCode || 1,
+                      apkDownloadUrl: settings.appUpdate?.apkDownloadUrl || '',
+                      releaseNotes: e.target.value,
+                      forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                    },
+                  })
+                }
+                placeholder="Fixed room joining and added lock-screen reminders."
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <label className="flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <p className="text-sm font-medium text-slate-900">Require Update</p>
+                <p className="text-xs text-slate-500">Hides the Later button so everyone updates right away.</p>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.appUpdate?.forceUpdate)}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    appUpdate: {
+                      latestVersion: settings.appUpdate?.latestVersion || '1.0.0',
+                      latestVersionCode: settings.appUpdate?.latestVersionCode || 1,
+                      apkDownloadUrl: settings.appUpdate?.apkDownloadUrl || '',
+                      releaseNotes: settings.appUpdate?.releaseNotes || '',
+                      forceUpdate: e.target.checked,
+                    },
+                  })
+                }
+                className="w-4 h-4 rounded border-slate-300"
+              />
+            </label>
+          </div>
+
           <button
             type="submit"
             disabled={sBusy}

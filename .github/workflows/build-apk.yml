@@ -7,6 +7,9 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android-apk:
     runs-on: ubuntu-latest
@@ -39,6 +42,17 @@ jobs:
             npx cap add android
           fi
 
+      - name: Configure Firebase google-services.json (for closed-app push notifications)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Wrote android/app/google-services.json from GitHub secret."
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not set. Native closed-app Android push notifications will stay inactive until you add it."
+          fi
+
       - name: Sync Capacitor Android plugins
         run: npx cap sync android
 
@@ -47,13 +61,39 @@ jobs:
           python3 -m pip install --quiet pillow || pip3 install --quiet --break-system-packages pillow
           python3 scripts/apply_android_icons.py
 
-      - name: Register aimbook://auth return link in AndroidManifest.xml
+      - name: Register aimbook://auth return link & push notification metadata in AndroidManifest.xml
         run: |
           python3 - << 'PY'
           from pathlib import Path
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           xml = manifest.read_text(encoding="utf-8")
+
+          if 'android.permission.POST_NOTIFICATIONS' not in xml:
+              perm = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n'
+              idx = xml.find("<application")
+              if idx == -1:
+                  raise SystemExit("Could not find <application in AndroidManifest.xml")
+              xml = xml[:idx] + perm + xml[idx:]
+              print("Added POST_NOTIFICATIONS permission.")
+
+          if 'com.google.firebase.messaging.default_notification_channel_id' not in xml:
+              meta = """
+                  <meta-data
+                      android:name="com.google.firebase.messaging.default_notification_icon"
+                      android:resource="@drawable/ic_stat_aimbook" />
+                  <meta-data
+                      android:name="com.google.firebase.messaging.default_notification_color"
+                      android:resource="@color/ic_launcher_background" />
+                  <meta-data
+                      android:name="com.google.firebase.messaging.default_notification_channel_id"
+                      android:value="aimbook_reminders" />"""
+              marker = "</application>"
+              idx = xml.find(marker)
+              if idx == -1:
+                  raise SystemExit("Could not find </application> in AndroidManifest.xml")
+              xml = xml[:idx] + meta + "\n    " + xml[idx:]
+              print("Added FCM default icon, color, and high-priority channel metadata.")
 
           if 'android:scheme="aimbook"' not in xml:
               intent_filter = """
@@ -68,10 +108,34 @@ jobs:
               if idx == -1:
                   raise SystemExit("Could not find </activity> in AndroidManifest.xml")
               xml = xml[:idx] + intent_filter + "\n        " + xml[idx:]
-              manifest.write_text(xml, encoding="utf-8")
               print("Registered aimbook://auth deep link in AndroidManifest.xml")
           else:
               print("aimbook://auth deep link already registered.")
+
+          manifest.write_text(xml, encoding="utf-8")
+          PY
+
+      - name: Sync app version into Android build.gradle
+        run: |
+          python3 - << 'PY'
+          import re
+          from pathlib import Path
+
+          ts = Path("src/config/appVersion.ts").read_text(encoding="utf-8")
+          ver_m = re.search(r"APP_VERSION\s*=\s*'([^']+)'", ts)
+          code_m = re.search(r"APP_VERSION_CODE\s*=\s*(\d+)", ts)
+          if not ver_m or not code_m:
+              raise SystemExit("Could not read APP_VERSION / APP_VERSION_CODE from src/config/appVersion.ts")
+
+          version_name = ver_m.group(1)
+          version_code = code_m.group(1)
+
+          gradle = Path("android/app/build.gradle")
+          content = gradle.read_text(encoding="utf-8")
+          content = re.sub(r"versionCode\s+\d+", f"versionCode {version_code}", content)
+          content = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', content)
+          gradle.write_text(content, encoding="utf-8")
+          print(f"Stamped Android versionName={version_name}, versionCode={version_code}")
           PY
 
       - name: Build Debug APK
@@ -80,6 +144,24 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Read app version from src/config/appVersion.ts
+        run: |
+          python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          ts = Path("src/config/appVersion.ts").read_text(encoding="utf-8")
+          ver_m = re.search(r"APP_VERSION\s*=\s*'([^']+)'", ts)
+          code_m = re.search(r"APP_VERSION_CODE\s*=\s*(\d+)", ts)
+          if not ver_m or not code_m:
+              raise SystemExit("Could not read APP_VERSION / APP_VERSION_CODE from src/config/appVersion.ts")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"APP_VERSION={ver_m.group(1)}\n")
+              env_file.write(f"APP_VERSION_CODE={code_m.group(1)}\n")
+          print(f"Detected Aimbook v{ver_m.group(1)} (Build {code_m.group(1)})")
+          PY
+
       - name: Upload Aimbook APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -87,3 +169,20 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Aimbook.apk to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Aimbook.apk
+          TAG="v${APP_VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Aimbook.apk --clobber
+            echo "Updated existing GitHub Release ${TAG} with Aimbook.apk."
+          else
+            gh release create "$TAG" Aimbook.apk \
+              --title "Aimbook ${TAG}" \
+              --notes "Aimbook Android APK ${TAG} (Build ${APP_VERSION_CODE})." \
+              --latest
+            echo "Created GitHub Release ${TAG} with Aimbook.apk."
+          fi

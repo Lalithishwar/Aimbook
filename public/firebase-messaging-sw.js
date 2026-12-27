@@ -1,5 +1,5 @@
-/* Background push notification handler for Aimbook (Firebase Cloud Messaging).
- * Requires VITE_FIREBASE_VAPID_KEY and a backend Admin SDK dispatcher for lock-screen push.
+/* Background push notification handler for Aimbook (Web Push / FCM).
+ * Wakes locked phone screens and displays notifications even when Aimbook is closed.
  */
 self.addEventListener('push', (event) => {
   if (!event.data) return;
@@ -9,13 +9,19 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { notification: { title: 'Aimbook', body: event.data.text() } };
   }
-  const title = payload.notification?.title || payload.data?.title || 'Aimbook';
-  const body = payload.notification?.body || payload.data?.body || 'New update in your study room.';
+  const title = payload.notification?.title || payload.data?.title || 'Aimbook Reminder';
+  const body =
+    payload.notification?.body || payload.data?.body || 'New update in your Squad room.';
+  const tag = payload.data?.type || 'aimbook-alert';
+
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
+      tag,
+      renotify: true,
+      vibrate: [200, 100, 200],
       data: payload.data || {},
     }),
   );

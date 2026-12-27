@@ -130,7 +130,30 @@ def main() -> None:
         base_splash.parent.mkdir(parents=True, exist_ok=True)
         make_splash(emblem, 1080, 1920).save(base_splash, format="PNG")
 
-    print("Applied Aimbook launcher icons, adaptive icons, and splash screens successfully.")
+    # 6. Generate crisp white monochrome status-bar / lock-screen notification icon (ic_stat_aimbook)
+    notif_sizes = {
+        "drawable": 48,
+        "drawable-mdpi": 24,
+        "drawable-hdpi": 36,
+        "drawable-xhdpi": 48,
+        "drawable-xxhdpi": 72,
+        "drawable-xxxhdpi": 96,
+    }
+    bbox = mono.getbbox()
+    trimmed_mono = mono.crop(bbox) if bbox else mono
+    for folder, size in notif_sizes.items():
+        out_dir = ANDROID_RES / folder
+        out_dir.mkdir(parents=True, exist_ok=True)
+        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        inner = int(size * 0.84)
+        resized_mark = trimmed_mono.copy()
+        resized_mark.thumbnail((inner, inner), Image.Resampling.LANCZOS)
+        x = (size - resized_mark.width) // 2
+        y = (size - resized_mark.height) // 2
+        canvas.alpha_composite(resized_mark, (x, y))
+        canvas.save(out_dir / "ic_stat_aimbook.png", format="PNG")
+
+    print("Applied Aimbook launcher icons, adaptive icons, notification icons, and splash screens successfully.")
 
 
 if __name__ == "__main__":

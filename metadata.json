@@ -1,0 +1,6 @@
+{
+  "name": "Aimbook",
+  "description": "Calm AFCAT and CDS written-exam buddy prep workspace with permanent equal-power rooms, consensus targets, CBT/OMR exam simulators, instant mutual score unlocks, AI study-to-test generation, and admin console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

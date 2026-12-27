@@ -1,0 +1,756 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  Check,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Copy,
+  Flame,
+  Lock,
+  Pause,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { AITestModal } from '../components/AITestModal';
+import { ExamModeToggle } from '../components/ExamModeToggle';
+import { useAimbook } from '../context/AimbookContext';
+import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
+import type { NavTab, RoomTask, TaskExam, TestPaper } from '../types';
+import {
+  EXAM_CONFIGS,
+  formatCountdown,
+  formatTimer,
+  getDailyDeadlineIso,
+  isTaskIncomplete,
+} from '../utils/examEngine';
+
+interface HomeProps {
+  onNavigate: (tab: NavTab) => void;
+}
+
+export function Home({ onNavigate }: HomeProps) {
+  const {
+    user,
+    room,
+    tasks,
+    tests,
+    announcements,
+    attemptsByTest,
+    notifications,
+    pausedAttempts,
+    platformSettings,
+    setExamMode,
+    proposeTask,
+    isTestInTasks,
+    toggleTaskComplete,
+    requestRemoveTask,
+    nudgeMember,
+    createTestPaper,
+    startExam,
+    resumePausedExam,
+    setSelectedCompareTestId,
+    pushToast,
+  } = useAimbook();
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showAddTaskModal, setShowAddTaskModal] = useState(false);
+  const [showAIModal, setShowAIModal] = useState(false);
+  const [title, setTitle] = useState('');
+  const [taskExam, setTaskExam] = useState<TaskExam>(user?.examMode || 'AFCAT');
+  const [subject, setSubject] = useState(EXAM_CONFIGS[user?.examMode || 'AFCAT'].subjects[0]);
+  const [linkedTestId, setLinkedTestId] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submittingTask, setSubmittingTask] = useState(false);
+  const submittingTaskRef = useRef(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  if (!user || !room) return null;
+
+  const firstNameOf = (uid: string) => room.members[uid]?.name?.split(' ')[0] || 'Member';
+  const modeMeta = EXAM_CONFIGS[user.examMode];
+  const buddies = room.memberIds.filter((id) => id !== user.uid);
+
+  const incompleteTasks = tasks.filter((t) => isTaskIncomplete(t, room.memberIds, nowMs));
+  const incompleteIds = new Set(incompleteTasks.map((t) => t.id));
+  const activeTasks = tasks.filter((t) => t.status !== 'DONE' && !incompleteIds.has(t.id));
+  const doneTasks = tasks.filter((t) => t.status === 'DONE');
+
+  const pausedList = Object.values(pausedAttempts);
+
+  const readyTest = tests.find((t) => {
+    const map = attemptsByTest[t.id] || {};
+    return map[user.uid]?.submitted && buddies.some((b) => map[b]?.submitted);
+  });
+
+  const resolveLinkedPaper = (testId: string): TestPaper | null => {
+    const inTests = tests.find((t) => t.id === testId);
+    if (inTests) return inTests;
+    const inMocks = MOCK_CATALOG.find((m) => m.id === testId);
+    if (inMocks) return buildMockPaper(inMocks);
+    const inTopics = TOPIC_PAPERS.find((p) => p.id === testId);
+    if (inTopics) return buildTopicPaper(inTopics);
+    return null;
+  };
+
+  const handleLaunchLinkedTask = (task: RoomTask) => {
+    if (!task.linkedTestId) return;
+    if (pausedAttempts[task.linkedTestId]) {
+      resumePausedExam(task.linkedTestId);
+      return;
+    }
+    const paper = resolveLinkedPaper(task.linkedTestId);
+    if (paper) {
+      startExam(paper);
+    } else {
+      pushToast('Linked test is no longer available.', 'warning');
+    }
+  };
+
+  const handleCopyInvite = () => {
+    navigator.clipboard?.writeText(room.inviteCode).catch(() => {});
+    pushToast(`Copied code ${room.inviteCode}`, 'success');
+  };
+
+  const openAddTaskModal = () => {
+    setTaskExam(user.examMode);
+    setSubject(EXAM_CONFIGS[user.examMode].subjects[0]);
+    setTitle('');
+    setLinkedTestId('');
+    setFormError(null);
+    setShowAddTaskModal(true);
+  };
+
+  const handleAddTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submittingTaskRef.current || submittingTask) return;
+    if (title.trim().length < 3) {
+      setFormError('Write a short task name (at least 3 characters).');
+      return;
+    }
+    let linkedTest: { id: string; title: string } | null = null;
+    if (linkedTestId) {
+      const p = resolveLinkedPaper(linkedTestId);
+      if (p) linkedTest = { id: p.id, title: p.title };
+    }
+    submittingTaskRef.current = true;
+    setSubmittingTask(true);
+    setFormError(null);
+    try {
+      const ok = await proposeTask(title, taskExam, subject, linkedTest);
+      if (ok) {
+        setTitle('');
+        setLinkedTestId('');
+        setFormError(null);
+        setShowAddTaskModal(false);
+      }
+    } finally {
+      submittingTaskRef.current = false;
+      setSubmittingTask(false);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Header */}
+      <section className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-6 border-b border-slate-200">
+        <div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>{room.name}</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={handleCopyInvite}
+              className="inline-flex items-center gap-1 font-mono tabular-nums text-slate-700 hover:text-[#1D4ED8] cursor-pointer"
+              aria-label={`Copy room code ${room.inviteCode}`}
+            >
+              {room.inviteCode}
+              <Copy className="w-3 h-3" aria-hidden="true" />
+            </button>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1 text-slate-700">
+              <Flame className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+              <span className="font-mono tabular-nums font-medium">{room.sharedStreak}</span> day streak
+            </span>
+          </div>
+          <h1 className="mt-1.5 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Today
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            {modeMeta.description} · Daily task deadline: <span className="font-mono font-medium text-slate-800">22:30</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <ExamModeToggle value={user.examMode} onChange={(m) => void setExamMode(m)} />
+          <button
+            type="button"
+            onClick={openAddTaskModal}
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            Add Task
+          </button>
+        </div>
+      </section>
+
+      {/* Paused Tests Banner */}
+      {pausedList.length > 0 && (
+        <section aria-labelledby="paused-tests-heading" className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-3">
+          <div className="flex items-center gap-2 text-amber-900">
+            <Pause className="w-4 h-4 text-amber-700" aria-hidden="true" />
+            <h2 id="paused-tests-heading" className="text-sm font-semibold">
+              Paused Tests ({pausedList.length})
+            </h2>
+          </div>
+          <div className="divide-y divide-amber-200/70">
+            {pausedList.map((p) => (
+              <div key={p.testId} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-900">{p.paper.title}</p>
+                  <p className="text-xs text-amber-800 font-mono tabular-nums mt-0.5">
+                    {formatTimer(p.remainingSec)} left · Q{p.currentIdx + 1} of {p.paper.questions.length}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => resumePausedExam(p.testId)}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer"
+                >
+                  <Play className="w-3 h-3" aria-hidden="true" />
+                  Resume
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Quick Shortcuts */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <button
+          type="button"
+          onClick={() => onNavigate('mocks')}
+          className="text-left bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between gap-4 hover:border-[#1D4ED8] transition-colors cursor-pointer"
+        >
+          <div>
+            <p className="text-sm font-semibold text-slate-900">Full Mocks (120)</p>
+            <p className="text-xs text-slate-500 mt-1">
+              30 AFCAT · 30 CDS English · 30 CDS Maths · 30 CDS GS
+            </p>
+          </div>
+          <ClipboardList className="w-5 h-5 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+        </button>
+
+        {platformSettings.allowAiGeneration && (
+          <button
+            type="button"
+            onClick={() => setShowAIModal(true)}
+            className="text-left bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between gap-4 hover:border-[#1D4ED8] transition-colors cursor-pointer"
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Create AI Test (PYQs)</p>
+              <p className="text-xs text-slate-500 mt-1">
+                Pick a topic, chapter, or PYQs and add straight to Daily Tests
+              </p>
+            </div>
+            <Sparkles className="w-5 h-5 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+          </button>
+        )}
+      </section>
+
+      {/* Announcement Banner */}
+      {announcements.length > 0 && (
+        <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-blue-900">{announcements[0].title}</p>
+            <p className="text-sm text-blue-800/90 mt-0.5">{announcements[0].message}</p>
+          </div>
+          <span className="text-xs font-medium text-blue-700 whitespace-nowrap">
+            {announcements[0].exam === 'BOTH' ? 'AFCAT & CDS' : announcements[0].exam}
+          </span>
+        </div>
+      )}
+
+      {/* Main 2-Column Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-8 space-y-8">
+          {/* Today's Active Tasks (Instant, no approval needed) */}
+          <section aria-labelledby="active-heading">
+            <div className="flex items-center justify-between mb-3">
+              <h2 id="active-heading" className="text-base font-semibold text-slate-900">
+                Today’s Tasks ({activeTasks.length})
+              </h2>
+              <span className="text-xs text-slate-500">Shared instantly · Due 22:30</span>
+            </div>
+
+            {activeTasks.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
+                <p className="text-sm text-slate-600">No active tasks right now. Add a task for your Squad.</p>
+                <button
+                  type="button"
+                  onClick={openAddTaskModal}
+                  className="mt-4 px-4 py-2 text-sm font-medium text-[#1D4ED8] border border-blue-200 rounded-lg hover:bg-blue-50 cursor-pointer"
+                >
+                  Add First Task
+                </button>
+              </div>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {activeTasks.map((task) => {
+                  const iDone = Boolean(task.completedBy[user.uid]);
+                  const isTestLinked = Boolean(task.linkedTestId);
+                  const deadlineMs = new Date(task.deadlineAt || getDailyDeadlineIso(task.dateKey)).getTime();
+                  const remainingMs = deadlineMs - nowMs;
+                  const isUrgent = remainingMs > 0 && remainingMs < 30 * 60 * 1000;
+                  const isWarn = remainingMs >= 30 * 60 * 1000 && remainingMs < 2 * 60 * 60 * 1000;
+
+                  return (
+                    <div key={task.id} className="p-5 flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          {isTestLinked ? (
+                            <span
+                              title={iDone ? 'Completed by submitting test' : 'Finish the linked test to complete'}
+                              className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                iDone
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-slate-100 border-slate-300 text-slate-500'
+                              }`}
+                            >
+                              {iDone ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <Lock className="w-3 h-3" aria-hidden="true" />}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void toggleTaskComplete(task.id)}
+                              aria-label={iDone ? `Undo "${task.title}"` : `Mark "${task.title}" done`}
+                              className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                iDone
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-white border-slate-300 hover:border-[#1D4ED8]'
+                              }`}
+                            >
+                              {iDone && <Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                            </button>
+                          )}
+
+                          <div className="min-w-0">
+                            <p className={`text-sm font-medium ${iDone ? 'text-slate-500 line-through' : 'text-slate-900'}`}>
+                              {task.title}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-1">
+                              {task.exam} · {task.subject}
+                              {isTestLinked ? ' · Auto-completes after test' : ''}
+                            </p>
+
+                            {/* Live Running Countdown Timer */}
+                            <p
+                              className={`mt-1.5 inline-flex items-center gap-1 text-xs font-mono tabular-nums font-medium ${
+                                isUrgent
+                                  ? 'text-rose-700'
+                                  : isWarn
+                                    ? 'text-amber-700'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              {formatCountdown(remainingMs)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {isTestLinked && !iDone && (
+                          <button
+                            type="button"
+                            onClick={() => handleLaunchLinkedTask(task)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Play className="w-3 h-3" aria-hidden="true" />
+                            {task.linkedTestId && pausedAttempts[task.linkedTestId] ? 'Resume' : 'Start Test'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="pl-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                        {room.memberIds.map((mId) => {
+                          const finished = Boolean(task.completedBy[mId]);
+                          const firstName = firstNameOf(mId);
+                          return (
+                            <div key={mId} className="inline-flex items-center gap-2">
+                              <span className={finished ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                                {firstName}: {finished ? 'Done' : 'Pending'}
+                              </span>
+                              {!finished && mId !== user.uid && (
+                                <button
+                                  type="button"
+                                  aria-label={`Remind ${firstName} about ${task.title}`}
+                                  onClick={() => void nudgeMember(mId, task.title)}
+                                  className="inline-flex items-center gap-1 text-[#1D4ED8] hover:text-[#1E40AF] font-medium cursor-pointer"
+                                >
+                                  <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                                  Remind
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Incomplete Tasks Section (Past 22:30 deadline) */}
+          {incompleteTasks.length > 0 && (
+            <section aria-labelledby="incomplete-heading">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h2 id="incomplete-heading" className="text-base font-semibold text-rose-800 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600" aria-hidden="true" />
+                  Incomplete Tasks ({incompleteTasks.length})
+                </h2>
+                <span className="text-xs text-rose-700">Needs everyone to click Remove</span>
+              </div>
+
+              <div className="bg-rose-50/60 border border-rose-200 rounded-xl divide-y divide-rose-200/70">
+                {incompleteTasks.map((task) => {
+                  const missedNames = room.memberIds
+                    .filter((mId) => !task.completedBy[mId])
+                    .map(firstNameOf);
+                  const requests = task.removalRequests || [];
+                  const iRequested = requests.includes(user.uid);
+                  const waitingToRemove = room.memberIds
+                    .filter((mId) => !requests.includes(mId))
+                    .map(firstNameOf);
+
+                  return (
+                    <div key={task.id} className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900">{task.title}</p>
+                        <p className="text-xs text-slate-600 mt-1">
+                          {task.dateKey} · Deadline 22:30 · {task.exam} · {task.subject}
+                        </p>
+                        <p className="text-xs text-rose-800 font-medium mt-1.5">
+                          Not completed by: {missedNames.join(', ')}
+                        </p>
+                        {requests.length > 0 && (
+                          <p className="text-xs text-slate-600 mt-1">
+                            {requests.length}/{room.memberIds.length} agreed to remove · Waiting for {waitingToRemove.join(', ')}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={iRequested}
+                        onClick={() => void requestRemoveTask(task.id)}
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border shrink-0 whitespace-nowrap transition-colors ${
+                          iRequested
+                            ? 'bg-rose-100 border-rose-300 text-rose-800 cursor-default'
+                            : 'bg-white border-rose-300 text-rose-700 hover:bg-rose-100 cursor-pointer'
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        {iRequested ? 'Waiting for Squad' : 'Remove'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Done Together */}
+          {doneTasks.length > 0 && (
+            <section aria-labelledby="done-heading">
+              <h2 id="done-heading" className="text-sm font-semibold text-slate-700 mb-2">
+                Done Together ({doneTasks.length})
+              </h2>
+              <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+                {doneTasks.map((task) => (
+                  <div key={task.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-2.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                      <span className="text-sm text-slate-700">{task.title}</span>
+                    </div>
+                    <span className="text-xs text-slate-500 whitespace-nowrap">{task.subject}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* Right Sidebar */}
+        <aside className="lg:col-span-4 space-y-6">
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <h2 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-100">
+              Squad ({room.memberIds.length})
+            </h2>
+            <ul className="mt-3 divide-y divide-slate-100">
+              {room.memberIds.map((mId) => {
+                const member = room.members[mId];
+                const isMe = mId === user.uid;
+                return (
+                  <li key={mId} className="py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={member?.photoURL || ''}
+                        alt={member?.name || 'Squad member'}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      />
+                      <p className="text-sm font-medium text-slate-900 truncate">
+                        {member?.name} {isMe ? '(You)' : ''}
+                      </p>
+                    </div>
+                    {!isMe && (
+                      <button
+                        type="button"
+                        onClick={() => void nudgeMember(mId, 'today’s tasks')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+                      >
+                        <Bell className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                        Remind
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          {readyTest && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <p className="text-xs font-medium text-emerald-700">Ready to Compare</p>
+              <h3 className="mt-1 text-sm font-semibold text-slate-900">{readyTest.title}</h3>
+              <p className="mt-2 text-xs text-slate-600">
+                Both scores are unlocked. See who got what right and share tips.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCompareTestId(readyTest.id);
+                  onNavigate('compare');
+                }}
+                className="mt-4 w-full py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Open Results
+              </button>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl p-5">
+            <h2 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-100">
+              Updates
+            </h2>
+            {notifications.length === 0 ? (
+              <p className="text-xs text-slate-500 mt-3">No new updates yet.</p>
+            ) : (
+              <ul className="mt-3 space-y-3">
+                {notifications.slice(0, 5).map((n) => (
+                  <li key={n.id} className="text-xs text-slate-600 leading-relaxed">
+                    <span className="font-medium text-slate-900">
+                      {n.type === 'NUDGE'
+                        ? 'Reminder'
+                        : n.type === 'COMPLETION'
+                          ? 'Done'
+                          : n.type === 'TEST_PUBLISHED'
+                            ? 'New Test'
+                            : 'Task'}
+                    </span>{' '}
+                    · {n.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* Add Task Modal */}
+      {showAddTaskModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="add-task-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
+        >
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 animate-fade-in">
+            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
+              <div>
+                <h3 id="add-task-title" className="text-base font-semibold text-slate-900">
+                  Add Daily Task
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">Appears immediately for everyone · Due 22:30</p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close Add Task"
+                onClick={() => setShowAddTaskModal(false)}
+                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleAddTask} className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="task-title" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Task name
+                </label>
+                <input
+                  id="task-title"
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g., Maths: Trigonometry — 25 Qs"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="task-exam" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Exam
+                  </label>
+                  <select
+                    id="task-exam"
+                    value={taskExam}
+                    onChange={(e) => {
+                      const nextExam = e.target.value as TaskExam;
+                      setTaskExam(nextExam);
+                      setSubject(
+                        nextExam === 'BOTH'
+                          ? 'Mixed Subjects'
+                          : EXAM_CONFIGS[nextExam].subjects[0],
+                      );
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="AFCAT">AFCAT</option>
+                    <option value="CDS">CDS</option>
+                    <option value="BOTH">Both</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="task-subject" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Subject
+                  </label>
+                  <input
+                    id="task-subject"
+                    type="text"
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label htmlFor="task-link-test" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Link a Test / Mock (optional)
+                </label>
+                <select
+                  id="task-link-test"
+                  value={linkedTestId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setLinkedTestId(id);
+                    if (id && !title.trim()) {
+                      const found = resolveLinkedPaper(id);
+                      if (found) setTitle(`Finish ${found.title}`);
+                    }
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">No linked test (manual check)</option>
+                  <optgroup label="Daily & Shared Tests">
+                    {tests.map((t) => {
+                      const already = isTestInTasks(t.id);
+                      return (
+                        <option key={t.id} value={t.id} disabled={already}>
+                          {t.title}
+                          {already ? ' (Already added)' : ''}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                  <optgroup label="AFCAT Full Mocks (30)">
+                    {MOCK_CATALOG.filter((m) => m.track === 'AFCAT').map((m) => {
+                      const already = isTestInTasks(m.id);
+                      return (
+                        <option key={m.id} value={m.id} disabled={already}>
+                          {m.title}
+                          {already ? ' (Already added)' : ''}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                  <optgroup label="CDS Full Mocks (90)">
+                    {MOCK_CATALOG.filter((m) => m.track !== 'AFCAT').map((m) => {
+                      const already = isTestInTasks(m.id);
+                      return (
+                        <option key={m.id} value={m.id} disabled={already}>
+                          {m.title}
+                          {already ? ' (Already added)' : ''}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                </select>
+                {linkedTestId && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    This task unlocks Done automatically only after attending &amp; submitting the test.
+                  </p>
+                )}
+              </div>
+
+              {formError && <p role="alert" className="text-xs text-rose-600">{formError}</p>}
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddTaskModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingTask}
+                  className="px-5 py-2 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] disabled:opacity-60 cursor-pointer"
+                >
+                  {submittingTask ? 'Adding...' : 'Add Task'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <AITestModal
+        open={showAIModal}
+        defaultExam={user.examMode}
+        onClose={() => setShowAIModal(false)}
+        onGenerated={async (paper, startNow, addAsTask) => {
+          await createTestPaper(paper);
+          if (addAsTask) {
+            await proposeTask(`Finish ${paper.title}`, paper.exam, paper.subject, {
+              id: paper.id,
+              title: paper.title,
+            });
+          }
+          if (startNow) startExam(paper);
+          else if (!addAsTask) onNavigate('tests');
+        }}
+      />
+    </div>
+  );
+}

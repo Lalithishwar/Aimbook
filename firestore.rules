@@ -1,0 +1,278 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'lalitsingh3005@gmail.com'
+      );
+    }
+
+    function isRoomMember(roomId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberIds;
+    }
+
+    function hasSubmittedAttempt(roomId, testId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/rooms/$(roomId)/tests/$(testId)/attempts/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/rooms/$(roomId)/tests/$(testId)/attempts/$(request.auth.uid)).data.submitted == true;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUser(data) {
+      return data.keys().hasAll(['name', 'email', 'examMode']) &&
+        data.keys().hasOnly(['name', 'email', 'photoURL', 'activeRoomId', 'examMode', 'fcmTokens', 'notifPrefs', 'updatedAt']) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 180 &&
+        data.examMode in ['AFCAT', 'CDS'] &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        (!('activeRoomId' in data) || data.activeRoomId == null || isValidId(data.activeRoomId)) &&
+        (!('fcmTokens' in data) || (data.fcmTokens is list && data.fcmTokens.size() <= 10 && (data.fcmTokens.size() == 0 || data.fcmTokens[0] is string))) &&
+        (!('notifPrefs' in data) || (data.notifPrefs is map && data.notifPrefs.keys().hasOnly(['nudge', 'completion', 'taskProposal'])));
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['name', 'inviteCode', 'memberIds', 'members', 'sharedStreak', 'createdAt', 'lastActivityAt']) &&
+        data.keys().hasOnly(['name', 'inviteCode', 'memberIds', 'members', 'sharedStreak', 'createdAt', 'lastActivityAt']) &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
+        data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 12 &&
+        data.inviteCode.matches('^[A-Z0-9]{3}-[A-Z0-9]{3}$') &&
+        data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 10 &&
+        data.memberIds[0] is string &&
+        data.members is map &&
+        data.sharedStreak is number && data.sharedStreak >= 0 && data.sharedStreak <= 10000;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['title', 'exam', 'subject', 'proposedBy', 'acknowledgedBy', 'completedBy', 'status', 'dateKey', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'exam', 'subject', 'proposedBy', 'acknowledgedBy', 'completedBy', 'status', 'dateKey', 'deadlineAt', 'linkedTestId', 'linkedTestTitle', 'removalRequests', 'createdAt']) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.exam in ['AFCAT', 'CDS', 'BOTH'] &&
+        data.subject is string && data.subject.size() > 0 && data.subject.size() <= 80 &&
+        isValidId(data.proposedBy) &&
+        data.acknowledgedBy is list && data.acknowledgedBy.size() <= 10 &&
+        (data.acknowledgedBy.size() == 0 || data.acknowledgedBy[0] is string) &&
+        data.completedBy is map &&
+        data.status in ['PROPOSED', 'ACTIVE', 'DONE'] &&
+        data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        (!('deadlineAt' in data) || (data.deadlineAt is string && data.deadlineAt.size() <= 40)) &&
+        (!('linkedTestId' in data) || data.linkedTestId == null || isValidId(data.linkedTestId)) &&
+        (!('linkedTestTitle' in data) || data.linkedTestTitle == null || (data.linkedTestTitle is string && data.linkedTestTitle.size() <= 160)) &&
+        (!('removalRequests' in data) || (data.removalRequests is list && data.removalRequests.size() <= 10));
+    }
+
+    function isValidTest(data) {
+      return data.keys().hasAll(['title', 'source', 'exam', 'subject', 'durationSeconds', 'marking', 'questions', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'source', 'exam', 'subject', 'durationSeconds', 'marking', 'questions', 'createdBy', 'createdAt']) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
+        data.source in ['DAILY_AI', 'FULL_MOCK', 'PYQ', 'CHAPTER_DRILL', 'ADMIN'] &&
+        data.exam in ['AFCAT', 'CDS'] &&
+        data.subject is string && data.subject.size() > 0 && data.subject.size() <= 80 &&
+        data.durationSeconds is number && data.durationSeconds >= 60 && data.durationSeconds <= 14400 &&
+        data.marking is map && data.marking.keys().hasAll(['correct', 'wrong']) &&
+        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 150 &&
+        data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 128;
+    }
+
+    function isValidAttempt(data) {
+      return data.keys().hasAll(['uid', 'submitted', 'score', 'accuracy', 'correctCount', 'wrongCount', 'unattemptedCount', 'timeTakenSeconds', 'tabSwitches', 'answers']) &&
+        data.keys().hasOnly(['uid', 'submitted', 'score', 'accuracy', 'correctCount', 'wrongCount', 'unattemptedCount', 'timeTakenSeconds', 'tabSwitches', 'answers', 'submittedAt']) &&
+        isValidId(data.uid) &&
+        data.submitted is bool &&
+        data.score is number && data.score >= -200 && data.score <= 500 &&
+        data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100 &&
+        data.correctCount is number && data.correctCount >= 0 && data.correctCount <= 200 &&
+        data.wrongCount is number && data.wrongCount >= 0 && data.wrongCount <= 200 &&
+        data.unattemptedCount is number && data.unattemptedCount >= 0 && data.unattemptedCount <= 200 &&
+        data.timeTakenSeconds is number && data.timeTakenSeconds >= 0 && data.timeTakenSeconds <= 20000 &&
+        data.tabSwitches is number && data.tabSwitches >= 0 && data.tabSwitches <= 1000 &&
+        data.answers is map;
+    }
+
+    function isValidDoubtMessage(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'text', 'kind', 'createdAt']) &&
+        data.keys().hasOnly(['senderUid', 'senderName', 'text', 'kind', 'createdAt']) &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 120 &&
+        data.text is string && data.text.size() > 0 && data.text.size() <= 500 &&
+        data.kind in ['DOUBT', 'REVERSE_EXPLAIN'];
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['type', 'fromUid', 'fromName', 'message', 'createdAt']) &&
+        data.keys().hasOnly(['type', 'fromUid', 'fromName', 'toUid', 'message', 'createdAt']) &&
+        data.type in ['NUDGE', 'COMPLETION', 'TASK_PROPOSAL', 'TEST_PUBLISHED'] &&
+        isValidId(data.fromUid) &&
+        data.fromName is string && data.fromName.size() > 0 && data.fromName.size() <= 120 &&
+        (!('toUid' in data) || data.toUid == null || isValidId(data.toUid)) &&
+        data.message is string && data.message.size() > 0 && data.message.size() <= 300;
+    }
+
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['exam', 'subject', 'chapter', 'yearTag', 'isStatementBased', 'qText', 'options', 'correctIndex', 'explanation']) &&
+        data.keys().hasOnly(['exam', 'subject', 'chapter', 'yearTag', 'isStatementBased', 'caQuarter', 'qText', 'qTextHi', 'options', 'optionsHi', 'correctIndex', 'explanation']) &&
+        data.exam in ['AFCAT', 'CDS'] &&
+        data.subject is string && data.subject.size() > 0 && data.subject.size() <= 80 &&
+        data.chapter is string && data.chapter.size() > 0 && data.chapter.size() <= 120 &&
+        data.yearTag is string && data.yearTag.size() > 0 && data.yearTag.size() <= 40 &&
+        data.isStatementBased is bool &&
+        data.qText is string && data.qText.size() > 0 && data.qText.size() <= 2000 &&
+        (!('qTextHi' in data) || (data.qTextHi is string && data.qTextHi.size() <= 2000)) &&
+        (!('caQuarter' in data) || data.caQuarter == null || (data.caQuarter is string && data.caQuarter.size() <= 20)) &&
+        data.options is list && data.options.size() == 4 && data.options[0] is string &&
+        (!('optionsHi' in data) || (data.optionsHi is list && data.optionsHi.size() == 4 && data.optionsHi[0] is string)) &&
+        data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex <= 3 &&
+        data.explanation is string && data.explanation.size() <= 2000;
+    }
+
+    // --- Collection Rules ---
+
+    // Private User Profiles (PII Isolated to Owner or Admin)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow create: if isValidId(uid) && isVerified() && isOwner(uid) && isValidUser(incoming());
+      allow update: if isValidId(uid) && isVerified() && isValidUser(incoming()) && (
+        (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'photoURL', 'activeRoomId', 'examMode', 'fcmTokens', 'notifPrefs', 'updatedAt'])) ||
+        isAdmin()
+      );
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Permanent Equal-Power Rooms
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && (isAdmin() || (isSignedIn() && request.auth.uid in existing().memberIds));
+      allow list: if isSignedIn() && (isAdmin() || request.auth.uid in existing().memberIds);
+      allow create: if isValidId(roomId) && isVerified() && isValidRoom(incoming()) &&
+        request.auth.uid in incoming().memberIds &&
+        incoming().memberIds.size() == 1 &&
+        incoming().createdAt == request.time &&
+        incoming().lastActivityAt == request.time;
+      allow update: if isValidId(roomId) && isVerified() && isValidRoom(incoming()) &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          // Action: Member activity / streak update / voluntary leave
+          (request.auth.uid in existing().memberIds &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'inviteCode', 'memberIds', 'members', 'sharedStreak', 'lastActivityAt'])) ||
+          // Action: Join room via invite (must add only self)
+          (!(request.auth.uid in existing().memberIds) &&
+            existing().memberIds.size() < 10 &&
+            request.auth.uid in incoming().memberIds &&
+            incoming().memberIds.size() == existing().memberIds.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'members', 'lastActivityAt']))
+        );
+      allow delete: if isValidId(roomId) && isAdmin();
+
+      // Consensus Tasks
+      match /tasks/{taskId} {
+        allow get: if isValidId(roomId) && isValidId(taskId) && (isRoomMember(roomId) || isAdmin());
+        allow list: if isValidId(roomId) && (isRoomMember(roomId) || isAdmin());
+        allow create: if isValidId(roomId) && isValidId(taskId) && isVerified() && isRoomMember(roomId) &&
+          isValidTask(incoming()) && incoming().proposedBy == request.auth.uid && incoming().createdAt == request.time;
+        allow update: if isValidId(roomId) && isValidId(taskId) && isVerified() && isValidTask(incoming()) &&
+          incoming().proposedBy == existing().proposedBy && incoming().createdAt == existing().createdAt && (
+            isAdmin() ||
+            (isRoomMember(roomId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['acknowledgedBy', 'completedBy', 'status', 'removalRequests']))
+          );
+        allow delete: if isValidId(roomId) && isValidId(taskId) && (isRoomMember(roomId) || isAdmin());
+      }
+
+      // Shared Tests
+      match /tests/{testId} {
+        allow get: if isValidId(roomId) && isValidId(testId) && (isRoomMember(roomId) || isAdmin());
+        allow list: if isValidId(roomId) && (isRoomMember(roomId) || isAdmin());
+        allow create: if isValidId(roomId) && isValidId(testId) && isVerified() && (isRoomMember(roomId) || isAdmin()) &&
+          isValidTest(incoming()) && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(roomId) && isValidId(testId) && isAdmin();
+
+        // Instant Mutual Unlock Attempts
+        match /attempts/{attemptUid} {
+          allow get: if isValidId(roomId) && isValidId(testId) && isValidId(attemptUid) && (
+            isAdmin() ||
+            (isRoomMember(roomId) && (isOwner(attemptUid) || hasSubmittedAttempt(roomId, testId)))
+          );
+          allow list: if isValidId(roomId) && isValidId(testId) && (
+            isAdmin() ||
+            (isRoomMember(roomId) && hasSubmittedAttempt(roomId, testId))
+          );
+          allow create: if isValidId(roomId) && isValidId(testId) && isValidId(attemptUid) &&
+            isVerified() && isRoomMember(roomId) && isOwner(attemptUid) &&
+            isValidAttempt(incoming()) && incoming().uid == request.auth.uid;
+          allow update: if isValidId(roomId) && isValidId(testId) && isValidId(attemptUid) &&
+            isVerified() && isValidAttempt(incoming()) && incoming().uid == existing().uid && (
+              isAdmin() ||
+              (isRoomMember(roomId) && isOwner(attemptUid) && existing().submitted == false &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['submitted', 'score', 'accuracy', 'correctCount', 'wrongCount', 'unattemptedCount', 'timeTakenSeconds', 'tabSwitches', 'answers', 'submittedAt']))
+            );
+          allow delete: if isValidId(roomId) && isValidId(testId) && isValidId(attemptUid) && isAdmin();
+        }
+      }
+
+      // Per-question Doubt Threads & Reverse-Explain Notes
+      match /doubts/{doubtId}/messages/{msgId} {
+        allow get: if isValidId(roomId) && isValidId(doubtId) && isValidId(msgId) && (isRoomMember(roomId) || isAdmin());
+        allow list: if isValidId(roomId) && isValidId(doubtId) && (isRoomMember(roomId) || isAdmin());
+        allow create: if isValidId(roomId) && isValidId(doubtId) && isValidId(msgId) &&
+          isVerified() && isRoomMember(roomId) && isValidDoubtMessage(incoming()) &&
+          incoming().senderUid == request.auth.uid && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(roomId) && isValidId(doubtId) && isValidId(msgId) && isAdmin();
+      }
+
+      // Real-Time Notifications (Nudge, Completion, Task Proposal)
+      match /notifications/{notifId} {
+        allow get: if isValidId(roomId) && isValidId(notifId) && (isRoomMember(roomId) || isAdmin());
+        allow list: if isValidId(roomId) && (isRoomMember(roomId) || isAdmin());
+        allow create: if isValidId(roomId) && isValidId(notifId) &&
+          isVerified() && isRoomMember(roomId) && isValidNotification(incoming()) &&
+          incoming().fromUid == request.auth.uid && incoming().createdAt == request.time;
+        allow update, delete: if isValidId(roomId) && isValidId(notifId) && isAdmin();
+      }
+    }
+
+    // Shared PYQ & Mock Question Bank
+    match /questionBank/{questionId} {
+      allow get: if isValidId(questionId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(questionId) && isAdmin() && isValidQuestion(incoming());
+      allow delete: if isValidId(questionId) && isAdmin();
+    }
+
+    // Trusted Admin Markers
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow write: if false;
+    }
+  }
+}

@@ -1,0 +1,186 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated learner profile and preferences stored privately per user.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "activeRoomId": { "type": "string", "maxLength": 128 },
+        "examMode": { "type": "string", "enum": ["AFCAT", "CDS"] },
+        "fcmTokens": { "type": "array" },
+        "notifPrefs": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "email", "examMode"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Shared study room for 2 to 10 friends.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 80 },
+        "inviteCode": { "type": "string", "pattern": "^[A-Z0-9]{3}-[A-Z0-9]{3}$", "maxLength": 12 },
+        "memberIds": { "type": "array" },
+        "members": { "type": "object" },
+        "sharedStreak": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActivityAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "inviteCode", "memberIds", "members", "sharedStreak", "createdAt", "lastActivityAt"]
+    },
+    "RoomTask": {
+      "title": "RoomTask",
+      "description": "Consensus daily target that becomes ACTIVE once every member acknowledges.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "exam": { "type": "string", "enum": ["AFCAT", "CDS", "BOTH"] },
+        "subject": { "type": "string", "maxLength": 80 },
+        "proposedBy": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "acknowledgedBy": { "type": "array" },
+        "completedBy": { "type": "object" },
+        "status": { "type": "string", "enum": ["PROPOSED", "ACTIVE", "DONE"] },
+        "dateKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 12 },
+        "deadlineAt": { "type": "string", "format": "date-time" },
+        "linkedTestId": { "type": "string", "maxLength": 128 },
+        "linkedTestTitle": { "type": "string", "maxLength": 160 },
+        "removalRequests": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "exam", "subject", "proposedBy", "acknowledgedBy", "completedBy", "status", "dateKey", "createdAt"]
+    },
+    "RoomTest": {
+      "title": "RoomTest",
+      "description": "Shared test document inside a squad room with identical question order.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "source": { "type": "string", "enum": ["DAILY_AI", "FULL_MOCK", "PYQ", "CHAPTER_DRILL", "ADMIN"] },
+        "exam": { "type": "string", "enum": ["AFCAT", "CDS"] },
+        "subject": { "type": "string", "maxLength": 80 },
+        "durationSeconds": { "type": "number" },
+        "marking": { "type": "object" },
+        "questions": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "source", "exam", "subject", "durationSeconds", "marking", "questions", "createdBy", "createdAt"]
+    },
+    "TestAttempt": {
+      "title": "TestAttempt",
+      "description": "Member test attempt with instant mutual unlock rule.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "submitted": { "type": "boolean" },
+        "score": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "wrongCount": { "type": "number" },
+        "unattemptedCount": { "type": "number" },
+        "timeTakenSeconds": { "type": "number" },
+        "tabSwitches": { "type": "number" },
+        "answers": { "type": "object" },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "submitted", "score", "accuracy", "correctCount", "wrongCount", "unattemptedCount", "timeTakenSeconds", "tabSwitches", "answers"]
+    },
+    "DoubtMessage": {
+      "title": "DoubtMessage",
+      "description": "One-line shortcut note or reverse-explain comment on a test question.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "maxLength": 500 },
+        "kind": { "type": "string", "enum": ["DOUBT", "REVERSE_EXPLAIN"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderName", "text", "kind", "createdAt"]
+    },
+    "RoomNotification": {
+      "title": "RoomNotification",
+      "description": "Real-time notification event for nudges, completions, and task proposals.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["NUDGE", "COMPLETION", "TASK_PROPOSAL", "TEST_PUBLISHED"] },
+        "fromUid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "fromName": { "type": "string", "maxLength": 120 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "message": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "fromUid", "fromName", "message", "createdAt"]
+    },
+    "QuestionBankItem": {
+      "title": "QuestionBankItem",
+      "description": "Shared static PYQ and mock question item managed by admins.",
+      "type": "object",
+      "properties": {
+        "exam": { "type": "string", "enum": ["AFCAT", "CDS"] },
+        "subject": { "type": "string", "maxLength": 80 },
+        "chapter": { "type": "string", "maxLength": 120 },
+        "yearTag": { "type": "string", "maxLength": 40 },
+        "isStatementBased": { "type": "boolean" },
+        "caQuarter": { "type": "string", "maxLength": 20 },
+        "qText": { "type": "string", "maxLength": 2000 },
+        "qTextHi": { "type": "string", "maxLength": 2000 },
+        "options": { "type": "array" },
+        "optionsHi": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 2000 }
+      },
+      "required": ["exam", "subject", "chapter", "yearTag", "isStatementBased", "qText", "options", "correctIndex", "explanation"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Admin role assignment document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and notification preferences."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Permanent equal-power study squad rooms."
+    },
+    "/rooms/{roomId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/RoomTask" },
+      "description": "Consensus daily target tasks within a squad room."
+    },
+    "/rooms/{roomId}/tests/{testId}": {
+      "schema": { "$ref": "#/entities/RoomTest" },
+      "description": "Shared tests and drills inside a squad room."
+    },
+    "/rooms/{roomId}/tests/{testId}/attempts/{attemptUid}": {
+      "schema": { "$ref": "#/entities/TestAttempt" },
+      "description": "Per-member test attempts locked until mutual submission."
+    },
+    "/rooms/{roomId}/doubts/{doubtId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/DoubtMessage" },
+      "description": "Per-question doubt threads and reverse-explain notes."
+    },
+    "/rooms/{roomId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/RoomNotification" },
+      "description": "Real-time nudges, completions, and proposals inside a room."
+    },
+    "/questionBank/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Shared PYQ and mock question database."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin role markers."
+    }
+  }
+}

@@ -240,6 +240,41 @@ function getGeminiClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
+
+  const allowedOrigins = new Set<string>([
+    'https://aimbook.ai.studio',
+    'https://localhost',
+    'capacitor://localhost',
+    'http://localhost',
+    'http://localhost:3000',
+  ]);
+  const appUrlEnv = process.env.APP_URL?.trim();
+  if (appUrlEnv) {
+    try {
+      allowedOrigins.add(new URL(appUrlEnv).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+
+  app.use('/api', (req, res, next) => {
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    } else if (req.method === 'OPTIONS') {
+      res.status(403).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '1mb' }));
 
   // --- Public Catalog Endpoints ---

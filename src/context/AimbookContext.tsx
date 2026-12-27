@@ -47,6 +47,7 @@ import { showBrowserNotification } from '../firebase/notifications';
 import { SEED_ANNOUNCEMENTS, SEED_QUESTIONS } from '../data/seedData';
 import { DEFAULT_AVATAR, isValidAvatarUrl } from '../utils/profileAvatars';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
+import { apiUrl } from '../utils/apiBase';
 import { playReminderSound } from '../utils/sound';
 import type {
   AdminAnnouncement,
@@ -282,7 +283,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
   const refreshCatalog = useCallback(async () => {
     try {
-      const res = await fetch('/api/catalog/bootstrap');
+      const res = await fetch(apiUrl('/api/catalog/bootstrap'));
       if (!res.ok) return;
       const data = (await res.json()) as {
         questions?: Question[];

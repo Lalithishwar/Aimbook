@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   ArrowLeft,
   FileText,
@@ -11,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAimbook } from '../context/AimbookContext';
+import { apiUrl } from '../utils/apiBase';
 import type {
   AdminAnnouncement,
   ExamMode,
@@ -84,25 +86,29 @@ export function Admin({ onBack }: AdminProps) {
   const [sBusy, setSBusy] = useState(false);
 
   useEffect(() => {
-    void fetch('/api/admin/status')
+    void fetch(apiUrl('/api/admin/status'))
       .then((r) => r.json())
       .then((d: AdminStatus) => setStatus(d))
       .catch(() => setStatus({ envConfigured: false, claimed: false, requiresSetup: true }));
   }, []);
 
   const loadOverview = async (bearer: string) => {
-    const res = await fetch('/api/admin/overview', {
-      headers: { Authorization: `Bearer ${bearer}` },
-    });
-    if (!res.ok) {
-      setToken(null);
-      return;
+    try {
+      const res = await fetch(apiUrl('/api/admin/overview'), {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      if (!res.ok) {
+        setToken(null);
+        return;
+      }
+      const data = await res.json();
+      setQuestions(data.questions || []);
+      setTests(data.tests || []);
+      setAnnouncements(data.announcements || []);
+      setSettings(data.settings || null);
+    } catch {
+      pushToast('Could not load admin data. Check your connection and try again.', 'error');
     }
-    const data = await res.json();
-    setQuestions(data.questions || []);
-    setTests(data.tests || []);
-    setAnnouncements(data.announcements || []);
-    setSettings(data.settings || null);
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -111,7 +117,7 @@ export function Admin({ onBack }: AdminProps) {
     setAuthErr(null);
     const endpoint = status?.requiresSetup ? '/api/admin/claim' : '/api/admin/login';
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ adminId: loginId.trim(), password: loginPassword }),
@@ -128,7 +134,11 @@ export function Admin({ onBack }: AdminProps) {
       await loadOverview(data.token);
       pushToast(`Signed in to Aimbook Admin as ${data.adminId}.`, 'success');
     } catch {
-      setAuthErr('Network error while contacting admin server.');
+      setAuthErr(
+        Capacitor.isNativePlatform()
+          ? 'Could not reach the Aimbook server. Make sure the app is published and your phone is online.'
+          : 'Network error while contacting admin server.',
+      );
     } finally {
       setAuthLoading(false);
     }
@@ -139,7 +149,7 @@ export function Admin({ onBack }: AdminProps) {
     if (!token || qBusy) return;
     setQBusy(true);
     try {
-      const res = await fetch('/api/admin/questions', {
+      const res = await fetch(apiUrl('/api/admin/questions'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -177,14 +187,18 @@ export function Admin({ onBack }: AdminProps) {
 
   const handleDeleteQuestion = async (id: string) => {
     if (!token) return;
-    const res = await fetch(`/api/admin/questions/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return;
-    setQuestions((prev) => prev.filter((q) => q.id !== id));
-    await refreshCatalog();
-    pushToast('Question removed.', 'info');
+    try {
+      const res = await fetch(apiUrl(`/api/admin/questions/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      setQuestions((prev) => prev.filter((q) => q.id !== id));
+      await refreshCatalog();
+      pushToast('Question removed.', 'info');
+    } catch {
+      pushToast('Network error while removing question.', 'error');
+    }
   };
 
   const handlePublishTest = async (e: React.FormEvent) => {
@@ -192,7 +206,7 @@ export function Admin({ onBack }: AdminProps) {
     if (!token || tBusy) return;
     setTBusy(true);
     try {
-      const res = await fetch('/api/admin/tests', {
+      const res = await fetch(apiUrl('/api/admin/tests'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({
@@ -222,14 +236,18 @@ export function Admin({ onBack }: AdminProps) {
 
   const handleDeleteTest = async (id: string) => {
     if (!token) return;
-    const res = await fetch(`/api/admin/tests/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return;
-    setTests((prev) => prev.filter((t) => t.id !== id));
-    await refreshCatalog();
-    pushToast('Test removed.', 'info');
+    try {
+      const res = await fetch(apiUrl(`/api/admin/tests/${encodeURIComponent(id)}`), {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      setTests((prev) => prev.filter((t) => t.id !== id));
+      await refreshCatalog();
+      pushToast('Test removed.', 'info');
+    } catch {
+      pushToast('Network error while removing test.', 'error');
+    }
   };
 
   const handleAddAnnouncement = async (e: React.FormEvent) => {
@@ -237,7 +255,7 @@ export function Admin({ onBack }: AdminProps) {
     if (!token || aBusy) return;
     setABusy(true);
     try {
-      const res = await fetch('/api/admin/announcements', {
+      const res = await fetch(apiUrl('/api/admin/announcements'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ title: aTitle, message: aMsg, exam: aExam, active: true }),
@@ -261,15 +279,19 @@ export function Admin({ onBack }: AdminProps) {
 
   const handleToggleAnnouncement = async (item: AdminAnnouncement) => {
     if (!token) return;
-    const res = await fetch(`/api/admin/announcements/${encodeURIComponent(item.id)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ active: !item.active }),
-    });
-    if (!res.ok) return;
-    const updated = await res.json();
-    setAnnouncements((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-    await refreshCatalog();
+    try {
+      const res = await fetch(apiUrl(`/api/admin/announcements/${encodeURIComponent(item.id)}`), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ active: !item.active }),
+      });
+      if (!res.ok) return;
+      const updated = await res.json();
+      setAnnouncements((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      await refreshCatalog();
+    } catch {
+      pushToast('Network error while updating announcement.', 'error');
+    }
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -277,7 +299,7 @@ export function Admin({ onBack }: AdminProps) {
     if (!token || !settings || sBusy) return;
     setSBusy(true);
     try {
-      const res = await fetch('/api/admin/settings', {
+      const res = await fetch(apiUrl('/api/admin/settings'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(settings),
@@ -317,7 +339,7 @@ export function Admin({ onBack }: AdminProps) {
     }
     setImpLoading(true);
     try {
-      const res = await fetch('/api/admin/import-pyq', {
+      const res = await fetch(apiUrl('/api/admin/import-pyq'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({

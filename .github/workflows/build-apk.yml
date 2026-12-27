@@ -42,6 +42,11 @@ jobs:
       - name: Sync Capacitor Android plugins
         run: npx cap sync android
 
+      - name: Apply Aimbook app icons and splash screens
+        run: |
+          python3 -m pip install --quiet pillow || pip3 install --quiet --break-system-packages pillow
+          python3 scripts/apply_android_icons.py
+
       - name: Register aimbook://auth return link in AndroidManifest.xml
         run: |
           python3 - << 'PY'

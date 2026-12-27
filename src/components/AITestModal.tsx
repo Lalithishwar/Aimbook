@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Loader2, Play, Sparkles, X } from 'lucide-react';
 import type { ExamMode, TestPaper } from '../types';
+import { apiUrl } from '../utils/apiBase';
 import { EXAM_CONFIGS } from '../utils/examEngine';
 
 type GenMode = 'TOPIC' | 'SUBJECT' | 'CHAPTER' | 'PYQ' | 'NOTES';
@@ -96,7 +98,7 @@ export function AITestModal({ open, defaultExam, prefill, onClose, onGenerated }
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/ai/generate-test', {
+      const res = await fetch(apiUrl('/api/ai/generate-test'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -121,7 +123,11 @@ export function AITestModal({ open, defaultExam, prefill, onClose, onGenerated }
       setChapterOrTopic('');
       onClose();
     } catch {
-      setError('Could not reach the server. Please try again.');
+      setError(
+        Capacitor.isNativePlatform()
+          ? 'Could not reach the Aimbook server. Make sure the app is published and your phone is online.'
+          : 'Could not reach the server. Please try again.',
+      );
     } finally {
       submittingRef.current = false;
       setLoading(false);

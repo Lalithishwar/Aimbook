@@ -11,12 +11,8 @@ import {
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, googleProvider } from './config';
 import { primeDbAvatarCache } from '../components/AvatarImage';
+import { getWebAppOrigin } from '../utils/apiBase';
 import { DB_AVATAR_PREFIX } from '../utils/profileAvatars';
-
-// Published web app URL used for zero-SHA browser Google Sign-In handoff inside the Android APK.
-// Can be overridden at build time via VITE_WEB_APP_URL if you host on your own domain.
-const DEFAULT_WEB_APP_URL =
-  'https://ais-pre-bswk7pwrn5tvailhe5m4f4-1009661018936.asia-east1.run.app';
 
 export const APP_AUTH_SCHEME = 'aimbook';
 export const APP_AUTH_HOST = 'auth';
@@ -31,20 +27,6 @@ interface StoredHandoffState {
 
 export function isValidHandoffState(value: string | null | undefined): value is string {
   return typeof value === 'string' && STATE_PATTERN.test(value);
-}
-
-function getWebAppOrigin(): string {
-  const configured = (import.meta.env.VITE_WEB_APP_URL || '').trim();
-  const candidate = configured || DEFAULT_WEB_APP_URL;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol === 'https:') {
-      return parsed.origin;
-    }
-  } catch {
-    // Fallback to default HTTPS origin below
-  }
-  return DEFAULT_WEB_APP_URL;
 }
 
 function createHandoffState(): string {

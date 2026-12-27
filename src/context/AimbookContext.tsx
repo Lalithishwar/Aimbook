@@ -44,6 +44,7 @@ import {
   signOutSmart,
 } from '../firebase/authHelper';
 import {
+  getCurrentNotificationPermission,
   listenForNativePushEvents,
   requestNotificationPermissionAndToken,
   sendRoomPushAlert,
@@ -697,10 +698,46 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
         void saveDevicePushToken(currentUid, webToken);
       }
     });
+
+    // Auto-ask for notification permission once right after login so users never forget.
+    const promptKey = `aimbook_notif_auto_asked_v1_${currentUid}`;
+    let timer: number | undefined;
+    let alreadyAsked = false;
+    try {
+      alreadyAsked = localStorage.getItem(promptKey) === '1';
+    } catch {
+      alreadyAsked = false;
+    }
+    if (!alreadyAsked) {
+      timer = window.setTimeout(() => {
+        void (async () => {
+          const perm = await getCurrentNotificationPermission();
+          if (perm === 'default') {
+            try {
+              localStorage.setItem(promptKey, '1');
+            } catch {
+              // Ignore storage quota errors
+            }
+            const res = await registerDevicePush();
+            if (res.permission === 'granted' && res.mode === 'native' && !res.nativeReady) {
+              pushToast('Alerts allowed. Add GOOGLE_SERVICES_JSON in GitHub to enable closed-app push.', 'info');
+            }
+          } else if (perm === 'granted' || perm === 'denied') {
+            try {
+              localStorage.setItem(promptKey, '1');
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+        })();
+      }, 900);
+    }
+
     return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
       stopNativePush();
     };
-  }, [currentUid, saveDevicePushToken, triggerTopAlert]);
+  }, [currentUid, pushToast, registerDevicePush, saveDevicePushToken, triggerTopAlert]);
 
   const pushRoomNotification = useCallback(
     async (

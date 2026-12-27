@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BarChart3,
   BellRing,
@@ -15,7 +15,7 @@ import { AvatarImage } from './components/AvatarImage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { AimbookProvider, useAimbook } from './context/AimbookContext';
-import { requestNotificationPermissionAndToken } from './firebase/notifications';
+import { getCurrentNotificationPermission } from './firebase/notifications';
 import { Capacitor } from '@capacitor/core';
 import { Admin } from './pages/Admin';
 import { AppAuthBridge } from './pages/AppAuthBridge';
@@ -60,22 +60,34 @@ function TopAlertBanner() {
 }
 
 function NotificationPermissionBanner() {
-  const { pushToast } = useAimbook();
+  const { pushToast, registerDevicePush } = useAimbook();
   const [dismissed, setDismissed] = useState(false);
-  const [permission, setPermission] = useState<string>(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
-    return Notification.permission;
-  });
+  const [permission, setPermission] = useState<string>('checking');
+
+  useEffect(() => {
+    let active = true;
+    void getCurrentNotificationPermission().then((p) => {
+      if (active) setPermission(p);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   if (dismissed || permission !== 'default') return null;
 
   const handleEnable = async () => {
-    const res = await requestNotificationPermissionAndToken();
+    const res = await registerDevicePush();
     setPermission(res.permission);
     if (res.permission === 'granted') {
-      pushToast('Notifications enabled! You will hear alerts when reminded.', 'success');
+      pushToast(
+        res.mode === 'native' && !res.nativeReady
+          ? 'Alerts allowed. Rebuild APK with GOOGLE_SERVICES_JSON for closed-app push.'
+          : 'Notifications enabled! You will get alerts when reminded.',
+        'success',
+      );
     } else if (res.permission === 'denied') {
-      pushToast('Notifications blocked in browser settings.', 'warning');
+      pushToast('Notifications blocked in phone settings.', 'warning');
     }
   };
 

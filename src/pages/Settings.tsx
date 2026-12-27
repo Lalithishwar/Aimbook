@@ -65,7 +65,11 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
       const res = await registerDevicePush();
       if (res.permission === 'granted') {
         if (res.mode === 'native') {
-          setPushStatus('Lock-screen alerts turned on for this Android phone.');
+          setPushStatus(
+            res.nativeReady
+              ? 'Lock-screen alerts turned on for this Android phone.'
+              : 'Notification permission allowed. To wake this phone when closed, add GOOGLE_SERVICES_JSON in GitHub Secrets and rebuild the APK.',
+          );
         } else if (res.token) {
           setPushStatus('Lock-screen alerts turned on for this device.');
         } else {

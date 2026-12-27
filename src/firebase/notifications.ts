@@ -7,10 +7,20 @@ import { apiUrl } from '../utils/apiBase';
 
 export const ANDROID_ALERT_CHANNEL_ID = 'aimbook_reminders';
 
+/**
+ * Only call native PushNotifications.register() when google-services.json was
+ * verified and bundled into the Android build. Otherwise FirebaseMessaging throws
+ * a fatal IllegalStateException and crashes the app immediately on startup.
+ */
+export function isNativePushCompiled(): boolean {
+  return Capacitor.isNativePlatform() && import.meta.env.VITE_NATIVE_PUSH_ENABLED === 'true';
+}
+
 export type PushRegistrationResult = {
   permission: NotificationPermission | 'unsupported';
   token: string | null;
   mode: 'native' | 'web' | 'none';
+  nativeReady: boolean;
 };
 
 export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration | null> {
@@ -41,16 +51,32 @@ async function ensureNativeChannel(): Promise<void> {
   }
 }
 
+export async function getCurrentNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const status = await PushNotifications.checkPermissions();
+      if (status.receive === 'granted') return 'granted';
+      if (status.receive === 'denied') return 'denied';
+      return 'default';
+    } catch {
+      return 'unsupported';
+    }
+  }
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
 /**
- * Attaches native Android FCM listeners so tokens are saved whenever assigned
- * and foreground notifications trigger the in-app banner + sound.
+ * Attaches native Android FCM listeners ONLY when google-services.json is compiled in.
  */
 export function listenForNativePushEvents(handlers: {
   onToken: (token: string) => void;
   onForegroundNotification: (title: string, body: string) => void;
   onError?: (message: string) => void;
 }): () => void {
-  if (!Capacitor.isNativePlatform()) return () => {};
+  if (!isNativePushCompiled()) return () => {};
 
   let active = true;
   const handles: Array<{ remove: () => Promise<void> }> = [];
@@ -90,58 +116,63 @@ export function listenForNativePushEvents(handlers: {
 
 /**
  * Requests notification permission and registers for FCM push notifications:
- * - Android APK: uses native @capacitor/push-notifications (works when app is closed or locked).
- * - Web/PWA: uses Firebase Web Push + /firebase-messaging-sw.js (requires VITE_FIREBASE_VAPID_KEY).
+ * - Android APK: safely requests POST_NOTIFICATIONS permission; only calls register()
+ *   when google-services.json is compiled in (prevents fatal crash!).
+ * - Web/PWA: uses Firebase Web Push + /firebase-messaging-sw.js.
  */
 export async function requestNotificationPermissionAndToken(): Promise<PushRegistrationResult> {
   if (Capacitor.isNativePlatform()) {
+    const nativeReady = isNativePushCompiled();
     try {
       await ensureNativeChannel();
       const status = await PushNotifications.requestPermissions();
       if (status.receive === 'granted') {
-        // Token arrives asynchronously through the `registration` listener
-        await PushNotifications.register();
-        return { permission: 'granted', token: null, mode: 'native' };
+        if (nativeReady) {
+          await PushNotifications.register();
+        }
+        return { permission: 'granted', token: null, mode: 'native', nativeReady };
       }
       if (status.receive === 'denied') {
-        return { permission: 'denied', token: null, mode: 'native' };
+        return { permission: 'denied', token: null, mode: 'native', nativeReady };
       }
-      return { permission: 'default', token: null, mode: 'native' };
+      return { permission: 'default', token: null, mode: 'native', nativeReady };
     } catch {
-      return { permission: 'unsupported', token: null, mode: 'none' };
+      return { permission: 'unsupported', token: null, mode: 'none', nativeReady: false };
     }
   }
 
   if (typeof window === 'undefined' || !('Notification' in window)) {
-    return { permission: 'unsupported', token: null, mode: 'none' };
+    return { permission: 'unsupported', token: null, mode: 'none', nativeReady: false };
   }
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
-    return { permission, token: null, mode: 'web' };
+    return { permission, token: null, mode: 'web', nativeReady: false };
   }
   try {
     const supported = await isSupported();
     const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
     const swReg = await registerPushServiceWorker();
     if (!supported || !vapidKey || getApps().length === 0) {
-      return { permission, token: null, mode: 'web' };
+      return { permission, token: null, mode: 'web', nativeReady: false };
     }
     const messaging = getMessaging(getApps()[0]);
     const token = await getToken(messaging, {
       vapidKey,
       serviceWorkerRegistration: swReg ?? undefined,
     });
-    return { permission, token: token || null, mode: 'web' };
+    return { permission, token: token || null, mode: 'web', nativeReady: Boolean(token) };
   } catch {
-    return { permission, token: null, mode: 'web' };
+    return { permission, token: null, mode: 'web', nativeReady: false };
   }
 }
 
 /**
  * Silently refreshes an already-granted device push token on app startup.
+ * Guarded by isNativePushCompiled() so APKs without google-services.json never crash.
  */
 export async function syncExistingPushToken(): Promise<string | null> {
   if (Capacitor.isNativePlatform()) {
+    if (!isNativePushCompiled()) return null;
     try {
       const status = await PushNotifications.checkPermissions();
       if (status.receive === 'granted') {
@@ -149,7 +180,7 @@ export async function syncExistingPushToken(): Promise<string | null> {
         await PushNotifications.register();
       }
     } catch {
-      // Ignore if native push isn't compiled with google-services.json yet
+      // Never crash startup on push registration errors
     }
     return null;
   }

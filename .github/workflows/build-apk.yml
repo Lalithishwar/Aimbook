@@ -33,6 +33,39 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Check Firebase GOOGLE_SERVICES_JSON secret (for closed-app push)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          python3 - << 'PY'
+          import json, os
+          from pathlib import Path
+
+          raw = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+          enabled = "false"
+          if raw:
+              try:
+                  data = json.loads(raw)
+                  clients = data.get("client", []) if isinstance(data, dict) else []
+                  has_pkg = any(
+                      c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.aimbook.prep"
+                      for c in clients
+                  )
+                  if data.get("project_info") and has_pkg:
+                      Path("/tmp/google-services.json").write_text(raw, encoding="utf-8")
+                      enabled = "true"
+                      print("Verified google-services.json for com.aimbook.prep — native closed-app push ENABLED.")
+                  else:
+                      print("::warning::GOOGLE_SERVICES_JSON does not match package com.aimbook.prep. Native push disabled to prevent crashes.")
+              except Exception as exc:
+                  print(f"::warning::GOOGLE_SERVICES_JSON is not valid JSON ({exc}). Native push disabled to prevent crashes.")
+          else:
+              print("::warning::GOOGLE_SERVICES_JSON secret is not set. Native closed-app push disabled safely (app will never crash).")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"VITE_NATIVE_PUSH_ENABLED={enabled}\n")
+          PY
+
       - name: Build web app
         run: npm run build
 
@@ -42,15 +75,11 @@ jobs:
             npx cap add android
           fi
 
-      - name: Configure Firebase google-services.json (for closed-app push notifications)
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+      - name: Copy verified google-services.json into Android app
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-            echo "Wrote android/app/google-services.json from GitHub secret."
-          else
-            echo "::warning::GOOGLE_SERVICES_JSON secret is not set. Native closed-app Android push notifications will stay inactive until you add it."
+          if [ -f "/tmp/google-services.json" ]; then
+            cp /tmp/google-services.json android/app/google-services.json
+            echo "Copied verified android/app/google-services.json."
           fi
 
       - name: Sync Capacitor Android plugins

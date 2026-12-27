@@ -10,11 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { AimbookLogo } from './components/AimbookLogo';
+import { AvatarImage } from './components/AvatarImage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { AimbookProvider, useAimbook } from './context/AimbookContext';
 import { requestNotificationPermissionAndToken } from './firebase/notifications';
+import { Capacitor } from '@capacitor/core';
 import { Admin } from './pages/Admin';
+import { AppAuthBridge } from './pages/AppAuthBridge';
 import { Compare } from './pages/Compare';
 import { ExamRunner } from './pages/ExamRunner';
 import { Home } from './pages/Home';
@@ -23,7 +26,6 @@ import { Mocks } from './pages/Mocks';
 import { RoomSetup } from './pages/RoomSetup';
 import { Settings } from './pages/Settings';
 import { Tests } from './pages/Tests';
-import { getInitials } from './utils/profileAvatars';
 import type { NavTab } from './types';
 
 function TopAlertBanner() {
@@ -145,7 +147,6 @@ function AimbookShell() {
   const [tab, setTab] = useState<NavTab>('home');
   const [tabHistory, setTabHistory] = useState<NavTab[]>([]);
   const [guestAdminOpen, setGuestAdminOpen] = useState(false);
-  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   const handleNavigate = (next: NavTab) => {
     if (next === tab) return;
@@ -279,23 +280,16 @@ function AimbookShell() {
               onClick={() => handleNavigate('settings')}
               title={`${user.name} — Edit Profile`}
               aria-label="Open profile and settings"
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full overflow-hidden border-2 bg-slate-100 flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+              className={`rounded-full border-2 transition-colors cursor-pointer shrink-0 ${
                 tab === 'settings' ? 'border-[#1D4ED8]' : 'border-slate-200 hover:border-slate-400'
               }`}
             >
-              {user.photoURL && failedAvatarUrl !== user.photoURL ? (
-                <img
-                  src={user.photoURL}
-                  alt={user.name}
-                  referrerPolicy="no-referrer"
-                  onError={() => setFailedAvatarUrl(user.photoURL)}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <span className="text-[11px] font-semibold text-slate-700">
-                  {getInitials(user.name)}
-                </span>
-              )}
+              <AvatarImage
+                src={user.photoURL}
+                name={user.name}
+                className="w-8 h-8 sm:w-9 sm:h-9"
+                textClassName="text-[11px]"
+              />
             </button>
           </div>
         </div>
@@ -349,6 +343,16 @@ function AimbookShell() {
 }
 
 export default function App() {
+  if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('appLogin') === '1') {
+      return (
+        <ErrorBoundary>
+          <AppAuthBridge stateParam={params.get('state')} />
+        </ErrorBoundary>
+      );
+    }
+  }
   return (
     <ErrorBoundary>
       <AimbookProvider>

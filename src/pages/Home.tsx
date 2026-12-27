@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { AITestModal } from '../components/AITestModal';
+import { AvatarImage } from '../components/AvatarImage';
 import { ExamModeToggle } from '../components/ExamModeToggle';
 import { useAimbook } from '../context/AimbookContext';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
@@ -504,11 +505,11 @@ export function Home({ onNavigate }: HomeProps) {
                 return (
                   <li key={mId} className="py-3 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={member?.photoURL || ''}
-                        alt={member?.name || 'Squad member'}
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      <AvatarImage
+                        src={member?.photoURL}
+                        name={member?.name || 'Squad member'}
+                        className="w-9 h-9 border border-slate-200"
+                        textClassName="text-xs"
                       />
                       <p className="text-sm font-medium text-slate-900 truncate">
                         {member?.name} {isMe ? '(You)' : ''}

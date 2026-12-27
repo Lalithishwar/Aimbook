@@ -1,4 +1,5 @@
 export const DEFAULT_AVATAR = '/avatars/avatar-1.svg';
+export const DB_AVATAR_PREFIX = 'db-avatar:';
 
 export const PRESET_AVATARS: Array<{ id: string; label: string; url: string }> = [
   { id: 'wing', label: 'Navy Wing', url: '/avatars/avatar-1.svg' },
@@ -9,10 +10,20 @@ export const PRESET_AVATARS: Array<{ id: string; label: string; url: string }> =
   { id: 'chevrons', label: 'Chevrons', url: '/avatars/avatar-6.svg' },
 ];
 
+export function parseDbAvatarRef(raw: string | null | undefined): { uid: string; version: string } | null {
+  if (!raw || !raw.startsWith(DB_AVATAR_PREFIX)) return null;
+  const rest = raw.slice(DB_AVATAR_PREFIX.length);
+  const [uid, query = ''] = rest.split('?');
+  if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return null;
+  const params = new URLSearchParams(query);
+  return { uid, version: params.get('v') || '0' };
+}
+
 export function isValidAvatarUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
   if (trimmed.length > 500) return false;
+  if (parseDbAvatarRef(trimmed)) return true;
   if (trimmed.startsWith('/avatars/') && /^\/avatars\/[a-z0-9_-]+\.svg$/i.test(trimmed)) {
     return true;
   }

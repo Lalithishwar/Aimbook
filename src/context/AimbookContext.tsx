@@ -37,7 +37,12 @@ import {
   OperationType,
   testFirestoreConnection,
 } from '../firebase/config';
-import { signInWithGoogleSmart, signOutSmart } from '../firebase/authHelper';
+import {
+  clearHandoffState,
+  listenForAppAuthCallbacks,
+  signInWithGoogleSmart,
+  signOutSmart,
+} from '../firebase/authHelper';
 import { showBrowserNotification } from '../firebase/notifications';
 import { SEED_ANNOUNCEMENTS, SEED_QUESTIONS } from '../data/seedData';
 import { DEFAULT_AVATAR, isValidAvatarUrl } from '../utils/profileAvatars';
@@ -110,7 +115,9 @@ interface AimbookContextValue {
   topAlert: TopAlertItem | null;
   toasts: ToastItem[];
   authError: string | null;
+  browserAuthPending: boolean;
   signInWithGoogle: () => Promise<void>;
+  cancelBrowserAuth: () => void;
   signOut: () => Promise<void>;
   createRoom: (name: string) => Promise<void>;
   joinRoomByCode: (code: string) => Promise<string | null>;
@@ -216,6 +223,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   const [topAlert, setTopAlert] = useState<TopAlertItem | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [browserAuthPending, setBrowserAuthPending] = useState(false);
 
   const notifSeenRef = useRef<Set<string>>(new Set());
   const topAlertTimerRef = useRef<number | null>(null);
@@ -316,6 +324,23 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     void refreshCatalog();
     void testFirestoreConnection();
 
+    const stopAppAuthListener = listenForAppAuthCallbacks({
+      onSuccess: () => {
+        setBrowserAuthPending(false);
+        setAuthError(null);
+        pushToast('Signed in with Google.', 'success');
+      },
+      onCancelled: () => {
+        setBrowserAuthPending(false);
+        pushToast('Google sign-in was cancelled.', 'info');
+      },
+      onError: (msg) => {
+        setBrowserAuthPending(false);
+        setAuthError(msg);
+        pushToast(msg, 'error');
+      },
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (!fbUser) {
@@ -324,6 +349,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
         setAuthReady(true);
         return;
       }
+      setBrowserAuthPending(false);
       try {
         const userRef = doc(db, 'users', fbUser.uid);
         const snap = await getDoc(userRef);
@@ -388,8 +414,11 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    return () => unsubscribe();
-  }, [refreshCatalog]);
+    return () => {
+      stopAppAuthListener();
+      unsubscribe();
+    };
+  }, [pushToast, refreshCatalog]);
 
   // Live Firestore subscriptions when signed into a room
   const activeRoomId = user?.activeRoomId ?? null;
@@ -579,12 +608,24 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     };
   }, [activeRoomId, currentUid, selectedCompareTestId]);
 
+  const cancelBrowserAuth = useCallback(() => {
+    clearHandoffState();
+    setBrowserAuthPending(false);
+    setAuthError(null);
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      await signInWithGoogleSmart();
+      const outcome = await signInWithGoogleSmart();
+      if (outcome === 'browser_opened') {
+        setBrowserAuthPending(true);
+        pushToast('Finish Google sign-in in your browser to come right back here.', 'info');
+        return;
+      }
       pushToast('Signed in with Google.', 'success');
     } catch (err) {
+      setBrowserAuthPending(false);
       const code = (err as { code?: string })?.code || '';
       if (
         code === 'auth/popup-closed-by-user' ||
@@ -1368,7 +1409,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       topAlert,
       toasts,
       authError,
+      browserAuthPending,
       signInWithGoogle,
+      cancelBrowserAuth,
       signOut,
       createRoom,
       joinRoomByCode,
@@ -1408,7 +1451,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       attemptsByTest,
       authError,
       authReady,
+      browserAuthPending,
       buildChapterDrill,
+      cancelBrowserAuth,
       clearPausedExam,
       createRoom,
       createTestPaper,

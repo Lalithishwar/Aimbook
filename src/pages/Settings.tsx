@@ -138,9 +138,10 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
           This repo includes an automatic GitHub Actions workflow (<span className="font-mono text-slate-800">.github/workflows/build-apk.yml</span>) that builds the Android APK every time you push to GitHub.
         </p>
         <ol className="text-xs text-slate-700 space-y-1.5 list-decimal list-inside pt-1">
-          <li>Push this project to your GitHub repository.</li>
+          <li>Push this project to your GitHub repository (no extra secrets or SHA-1 setup needed).</li>
           <li>Open the <span className="font-semibold">Actions</span> tab in GitHub and select the latest run.</li>
           <li>Download <span className="font-mono font-semibold text-slate-900">Aimbook-APK</span> from Artifacts and install it on your phone.</li>
+          <li>Tap <span className="font-semibold">Sign in with Google</span> in the app — it opens the website in your browser and logs you right back in automatically.</li>
         </ol>
         <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <p className="text-xs text-slate-500">Or install straight from your browser right now:</p>

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Check, Loader2, RotateCcw } from 'lucide-react';
+import { AvatarImage } from './AvatarImage';
 import { useAimbook } from '../context/AimbookContext';
 import { uploadProfileAvatar } from '../firebase/authHelper';
-import { DEFAULT_AVATAR, getInitials, isValidAvatarUrl, PRESET_AVATARS } from '../utils/profileAvatars';
+import { DEFAULT_AVATAR, isValidAvatarUrl, parseDbAvatarRef, PRESET_AVATARS } from '../utils/profileAvatars';
 
 interface ProfileEditorProps {
   compact?: boolean;
@@ -13,7 +14,6 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
   const { user, firebaseUser, updateUserProfile, pushToast } = useAimbook();
   const [name, setName] = useState(user?.name || '');
   const [photoURL, setPhotoURL] = useState(user?.photoURL || DEFAULT_AVATAR);
-  const [imgFailed, setImgFailed] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +24,6 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
     if (!user) return;
     setName(user.name);
     setPhotoURL(user.photoURL || DEFAULT_AVATAR);
-    setImgFailed(false);
   }, [user]);
 
   if (!user) return null;
@@ -45,7 +44,6 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
     try {
       const uploadedUrl = await uploadProfileAvatar(user.uid, file);
       setPhotoURL(uploadedUrl);
-      setImgFailed(false);
       pushToast('Photo uploaded. Tap Save Profile to confirm.', 'success');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not upload photo.');
@@ -86,22 +84,15 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
     <form onSubmit={handleSubmit} className={compact ? 'space-y-4' : 'space-y-5'}>
       {/* Current Avatar & Quick Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-        <div className="relative w-16 h-16 rounded-full border border-slate-200 bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
-          {!imgFailed && photoURL ? (
-            <img
-              src={photoURL}
-              alt={name || 'Profile photo'}
-              referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <span className="text-base font-semibold text-slate-700">
-              {getInitials(name || user.name)}
-            </span>
-          )}
+        <div className="relative w-16 h-16 shrink-0">
+          <AvatarImage
+            src={photoURL}
+            name={name || user.name}
+            className="w-16 h-16 border border-slate-200"
+            textClassName="text-base"
+          />
           {uploading && (
-            <div className="absolute inset-0 bg-slate-900/50 flex items-center justify-center">
+            <div className="absolute inset-0 rounded-full bg-slate-900/50 flex items-center justify-center">
               <Loader2 className="w-5 h-5 text-white animate-spin" aria-hidden="true" />
             </div>
           )}
@@ -129,7 +120,6 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
               type="button"
               onClick={() => {
                 setPhotoURL(googlePhoto);
-                setImgFailed(false);
                 setError(null);
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
@@ -157,7 +147,6 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
                 title={preset.label}
                 onClick={() => {
                   setPhotoURL(preset.url);
-                  setImgFailed(false);
                   setError(null);
                 }}
                 className={`relative w-10 h-10 rounded-full overflow-hidden border-2 transition-transform cursor-pointer ${
@@ -200,13 +189,16 @@ export function ProfileEditor({ compact = false, onSaved }: ProfileEditorProps) 
             id={compact ? 'setup-profile-photo' : 'profile-photo'}
             type="text"
             maxLength={500}
-            value={photoURL}
+            value={parseDbAvatarRef(photoURL) ? '' : photoURL}
             onChange={(e) => {
               setPhotoURL(e.target.value);
-              setImgFailed(false);
               setError(null);
             }}
-            placeholder="https://... or /avatars/avatar-1.svg"
+            placeholder={
+              parseDbAvatarRef(photoURL)
+                ? 'Custom photo uploaded (paste link to replace)'
+                : 'https://... or /avatars/avatar-1.svg'
+            }
             className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
           />
         </div>

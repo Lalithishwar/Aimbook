@@ -170,6 +170,18 @@ service cloud.firestore {
       allow delete: if isValidId(uid) && isAdmin();
     }
 
+    // Uploaded Profile Avatars (compressed JPEG/PNG/WebP data URLs, zero Storage setup required)
+    match /avatars/{uid} {
+      allow get: if isValidId(uid) && isSignedIn();
+      allow create, update: if isValidId(uid) && isVerified() && isOwner(uid) &&
+        incoming().keys().hasAll(['dataUrl', 'updatedAt']) &&
+        incoming().keys().hasOnly(['dataUrl', 'updatedAt']) &&
+        incoming().dataUrl is string &&
+        incoming().dataUrl.size() <= 150000 &&
+        incoming().dataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$');
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
     // Permanent Equal-Power Rooms
     match /rooms/{roomId} {
       allow get: if isValidId(roomId) && (isAdmin() || (isSignedIn() && request.auth.uid in existing().memberIds));

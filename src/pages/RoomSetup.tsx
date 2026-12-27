@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { ArrowRight, KeyRound, Pencil, Plus, X } from 'lucide-react';
+import { AvatarImage } from '../components/AvatarImage';
 import { ProfileEditor } from '../components/ProfileEditor';
 import { useAimbook } from '../context/AimbookContext';
-import { getInitials } from '../utils/profileAvatars';
 
 export function RoomSetup() {
   const { user, createRoom, joinRoomByCode, signOut } = useAimbook();
@@ -10,7 +10,6 @@ export function RoomSetup() {
   const [inviteCode, setInviteCode] = useState('');
   const [mode, setMode] = useState<'choose' | 'create' | 'join'>('choose');
   const [editingProfile, setEditingProfile] = useState(false);
-  const [avatarFailed, setAvatarFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -52,21 +51,12 @@ export function RoomSetup() {
         <div className="w-full max-w-xl">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-12 h-12 rounded-full border border-slate-200 bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
-                {user?.photoURL && !avatarFailed ? (
-                  <img
-                    src={user.photoURL}
-                    alt={user.name}
-                    referrerPolicy="no-referrer"
-                    onError={() => setAvatarFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-sm font-semibold text-slate-700">
-                    {getInitials(user?.name || 'AB')}
-                  </span>
-                )}
-              </div>
+              <AvatarImage
+                src={user?.photoURL}
+                name={user?.name || 'AB'}
+                className="w-12 h-12 border border-slate-200"
+                textClassName="text-sm"
+              />
               <div className="min-w-0">
                 <p className="text-xs font-medium text-[#1D4ED8] truncate">Hi {user?.name}</p>
                 <p className="text-xs text-slate-500 truncate">{user?.email}</p>
@@ -95,10 +85,7 @@ export function RoomSetup() {
             <div className="mt-5 bg-white border border-slate-200 rounded-xl p-5">
               <ProfileEditor
                 compact
-                onSaved={() => {
-                  setAvatarFailed(false);
-                  setEditingProfile(false);
-                }}
+                onSaved={() => setEditingProfile(false)}
               />
             </div>
           )}

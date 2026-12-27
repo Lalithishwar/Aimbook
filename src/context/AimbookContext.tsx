@@ -1236,13 +1236,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       const cleanLabel = contextLabel.trim().replace(/^finish\s+/i, '');
       const msg = `${user.name.split(' ')[0]} reminded ${friendName} to finish ${cleanLabel}.`;
       const outcome = await pushRoomNotification(room.id, 'NUDGE', msg, toUid);
-      if (outcome && !outcome.configured) {
-        triggerTopAlert(
-          `In-app reminder saved for ${friendName}`,
-          'Closed-app push is not turned on yet (server key missing).',
-          true,
-        );
-      } else if (outcome && outcome.configured && outcome.sent === 0) {
+      if (outcome && outcome.configured && outcome.sent === 0) {
         triggerTopAlert(
           `In-app reminder saved for ${friendName}`,
           `${friendName}'s phone is not registered for closed-app alerts yet.`,

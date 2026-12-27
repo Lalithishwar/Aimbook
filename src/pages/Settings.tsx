@@ -254,8 +254,8 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
         </div>
         {pushStatus && <p className="text-xs text-slate-700 font-medium">{pushStatus}</p>}
         {pushServerReady === false && (
-          <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-            Closed-app push alerts need <span className="font-mono">FIREBASE_SERVICE_ACCOUNT_JSON</span> added in server Secrets (and <span className="font-mono">GOOGLE_SERVICES_JSON</span> in GitHub Secrets for the Android APK).
+          <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+            Closed-app push alerts are powered automatically by Firebase Cloud Functions (no server key required). Make sure the APK is built with <span className="font-mono">GOOGLE_SERVICES_JSON</span>.
           </p>
         )}
 

@@ -61,7 +61,7 @@ export function AddTaskButton({
       type="button"
       disabled={busy}
       aria-label={busy ? 'Adding task' : label}
-      title="Add as daily Squad task (due 22:30)"
+      title="Add as daily Squad task (default 22:30)"
       onClick={() => void handleClick()}
       className={`inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-[#1D4ED8] hover:border-blue-200 hover:bg-blue-50/50 disabled:opacity-60 font-medium cursor-pointer whitespace-nowrap ${
         compact ? 'p-1.5' : 'px-2.5 py-1.5 text-xs'

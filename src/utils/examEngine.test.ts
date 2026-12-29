@@ -7,15 +7,18 @@ import {
   deduplicateTasks,
   evaluateInstantTaskStatus,
   evaluateTaskStatus,
+  extractDeadlineTimeLabel,
   findDuplicateTask,
   formatCountdown,
   formatTimer,
   getDailyDeadlineIso,
+  getLatestDayEndTime,
   getMarkingForTest,
   getPaletteState,
   getTodayDateKey,
   isTaskIncomplete,
   isTestLinkedInTasks,
+  normalizeDeadlineTime,
   normalizeExamMode,
   scoreAttempt,
   validateHardExitPhrase,
@@ -426,6 +429,54 @@ test('squad task status and incomplete removal work accurately for solo, 2, 3, a
   assert.equal(
     canRemoveIncompleteTask({ ...baseTask, removalRequests: fifty }, fifty),
     true,
+  );
+});
+
+test('custom task deadline defaults to 22:30, caps at 23:30, and latest task sets day end', () => {
+  assert.equal(normalizeDeadlineTime(undefined), '22:30');
+  assert.equal(normalizeDeadlineTime(''), '22:30');
+  assert.equal(normalizeDeadlineTime('invalid'), '22:30');
+  assert.equal(normalizeDeadlineTime('21:15'), '21:15');
+  assert.equal(normalizeDeadlineTime('23:30'), '23:30');
+  assert.equal(normalizeDeadlineTime('23:45'), '23:30');
+  assert.equal(normalizeDeadlineTime('23:59'), '23:30');
+
+  const dlCapped = getDailyDeadlineIso('2026-12-28', '23:55');
+  assert.equal(extractDeadlineTimeLabel(dlCapped), '23:30');
+  assert.equal(formatCountdown(0, '23:30'), 'Deadline passed (23:30)');
+
+  const makeTask = (id: string, dateKey: string, time: string): RoomTask => ({
+    id,
+    title: `Task ${id}`,
+    exam: 'AFCAT',
+    subject: 'Maths',
+    proposedBy: 'u1',
+    acknowledgedBy: ['u1'],
+    completedBy: {},
+    status: 'ACTIVE',
+    dateKey,
+    deadlineAt: getDailyDeadlineIso(dateKey, time),
+    createdAt: '2026-12-28T09:00:00.000Z',
+  });
+
+  // No tasks today -> default 22:30
+  assert.equal(getLatestDayEndTime([], '2026-12-28'), '22:30');
+  // Ignores yesterday's 23:30 task
+  assert.equal(
+    getLatestDayEndTime([makeTask('old', '2026-12-27', '23:30')], '2026-12-28'),
+    '22:30',
+  );
+  // Latest task today wins (23:15 over 21:00 and 22:30)
+  assert.equal(
+    getLatestDayEndTime(
+      [
+        makeTask('t1', '2026-12-28', '21:00'),
+        makeTask('t2', '2026-12-28', '23:15'),
+        makeTask('t3', '2026-12-28', '22:30'),
+      ],
+      '2026-12-28',
+    ),
+    '23:15',
   );
 });
 

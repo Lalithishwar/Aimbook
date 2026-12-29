@@ -351,7 +351,7 @@ export function AITestModal({ open, defaultExam, prefill, onClose, onGenerated }
                   onChange={(e) => setAddAsTask(e.target.checked)}
                   className="rounded border-slate-300 text-[#1D4ED8]"
                 />
-                Add as Squad task (due 22:30)
+                Add as Squad task (default 22:30)
               </label>
 
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">

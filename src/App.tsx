@@ -293,7 +293,7 @@ function AimbookShell() {
               onClick={() => handleNavigate('settings')}
               title={`${user.name} — Edit Profile`}
               aria-label="Open profile and settings"
-              className={`rounded-full border-2 transition-colors cursor-pointer shrink-0 ${
+              className={`inline-flex items-center justify-center p-0.5 leading-none rounded-full border-2 transition-colors cursor-pointer shrink-0 ${
                 tab === 'settings' ? 'border-[#1D4ED8]' : 'border-slate-200 hover:border-slate-400'
               }`}
             >

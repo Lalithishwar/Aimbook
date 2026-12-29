@@ -246,22 +246,68 @@ export function evaluateInstantTaskStatus(
   return allCompleted ? 'DONE' : 'ACTIVE';
 }
 
-/** Returns local 22:30 (10:30 PM) ISO timestamp for the given YYYY-MM-DD dateKey (defaults to today). */
-export function getDailyDeadlineIso(dateKey?: string): string {
-  const base = dateKey ? new Date(`${dateKey}T22:30:00`) : new Date();
+export const DEFAULT_TASK_DEADLINE_TIME = '22:30';
+export const MAX_TASK_DEADLINE_TIME = '23:30';
+
+/** Normalizes HH:MM deadline input: defaults to 22:30 if empty/invalid, and caps at 23:30. */
+export function normalizeDeadlineTime(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return DEFAULT_TASK_DEADLINE_TIME;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+  if (!match) return DEFAULT_TASK_DEADLINE_TIME;
+  let hours = Number(match[1]);
+  let minutes = Number(match[2]);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return DEFAULT_TASK_DEADLINE_TIME;
+  }
+  if (hours === 23 && minutes > 30) {
+    hours = 23;
+    minutes = 30;
+  }
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+/** Extracts local HH:MM label from an ISO deadline timestamp (defaults to 22:30). */
+export function extractDeadlineTimeLabel(deadlineAt?: string | null): string {
+  if (!deadlineAt) return DEFAULT_TASK_DEADLINE_TIME;
+  const d = new Date(deadlineAt);
+  if (Number.isNaN(d.getTime())) return DEFAULT_TASK_DEADLINE_TIME;
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+/** Returns local deadline ISO timestamp for dateKey and timeHHMM (default 22:30, max 23:30). */
+export function getDailyDeadlineIso(dateKey?: string, timeHHMM?: string | null): string {
+  const safeTime = normalizeDeadlineTime(timeHHMM);
+  const [hStr, mStr] = safeTime.split(':');
+  const hours = Number(hStr);
+  const minutes = Number(mStr);
+  const base = dateKey ? new Date(`${dateKey}T${safeTime}:00`) : new Date();
   if (!dateKey) {
-    base.setHours(22, 30, 0, 0);
+    base.setHours(hours, minutes, 0, 0);
   }
   if (Number.isNaN(base.getTime())) {
     const fallback = new Date();
-    fallback.setHours(22, 30, 0, 0);
+    fallback.setHours(hours, minutes, 0, 0);
     return fallback.toISOString();
   }
   return base.toISOString();
 }
 
-export function formatCountdown(remainingMs: number): string {
-  if (remainingMs <= 0) return 'Deadline passed (22:30)';
+/** Finds the latest task deadline HH:MM for the given dateKey (defaults to 22:30 if no tasks). */
+export function getLatestDayEndTime(tasks: RoomTask[], dateKey: string): string {
+  const todayTasks = tasks.filter((t) => t.dateKey === dateKey);
+  if (todayTasks.length === 0) return DEFAULT_TASK_DEADLINE_TIME;
+  let latest = '';
+  for (const t of todayTasks) {
+    const label = normalizeDeadlineTime(extractDeadlineTimeLabel(t.deadlineAt));
+    if (!latest || label > latest) {
+      latest = label;
+    }
+  }
+  return latest || DEFAULT_TASK_DEADLINE_TIME;
+}
+
+export function formatCountdown(remainingMs: number, deadlineLabel: string = DEFAULT_TASK_DEADLINE_TIME): string {
+  if (remainingMs <= 0) return `Deadline passed (${deadlineLabel})`;
   const totalSec = Math.floor(remainingMs / 1000);
   const hrs = Math.floor(totalSec / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);

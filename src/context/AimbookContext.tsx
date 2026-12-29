@@ -87,6 +87,7 @@ import {
   getMarkingForTest,
   getTodayDateKey,
   isTestLinkedInTasks,
+  normalizeDeadlineTime,
   normalizeExamMode,
   normalizeTaskTitle,
   scoreAttempt,
@@ -142,6 +143,7 @@ interface AimbookContextValue {
     exam: TaskExam,
     subject: string,
     linkedTest?: { id: string; title: string } | null,
+    deadlineTime?: string | null,
   ) => Promise<boolean>;
   isTestInTasks: (testId: string) => boolean;
   loadDoubtsForTest: (testId: string, questionCount: number) => Promise<void>;
@@ -1130,6 +1132,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       exam: TaskExam,
       subject: string,
       linkedTest?: { id: string; title: string } | null,
+      deadlineTime?: string | null,
     ): Promise<boolean> => {
       if (!user || !room) return false;
       const trimmed = title.trim().slice(0, 160);
@@ -1167,7 +1170,8 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
           ? linkedTest.id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 100)
           : '';
         const taskId = safeTestSlug ? `linked-${safeTestSlug}` : `task-${Date.now()}`;
-        const deadlineAt = getDailyDeadlineIso(today);
+        const safeDeadlineTime = normalizeDeadlineTime(deadlineTime);
+        const deadlineAt = getDailyDeadlineIso(today, safeDeadlineTime);
         const task: RoomTask = {
           id: taskId,
           title: trimmed,
@@ -1206,9 +1210,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
         await pushRoomNotification(
           room.id,
           'TASK_PROPOSAL',
-          `${user.name.split(' ')[0]} added "${trimmed}" for today (due 22:30).`,
+          `${user.name.split(' ')[0]} added "${trimmed}" for today (due ${safeDeadlineTime}).`,
         );
-        pushToast(`Added "${trimmed}" to Squad Tasks (due 22:30).`, 'success');
+        pushToast(`Added "${trimmed}" to Squad Tasks (due ${safeDeadlineTime}).`, 'success');
         return true;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `rooms/${room.id}/tasks`);

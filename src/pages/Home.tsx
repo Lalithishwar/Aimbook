@@ -24,11 +24,17 @@ import { useAimbook } from '../context/AimbookContext';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
 import type { NavTab, RoomTask, TaskExam, TestPaper } from '../types';
 import {
+  DEFAULT_TASK_DEADLINE_TIME,
   EXAM_CONFIGS,
+  extractDeadlineTimeLabel,
   formatCountdown,
   formatTimer,
   getDailyDeadlineIso,
+  getLatestDayEndTime,
+  getTodayDateKey,
   isTaskIncomplete,
+  MAX_TASK_DEADLINE_TIME,
+  normalizeDeadlineTime,
 } from '../utils/examEngine';
 
 interface HomeProps {
@@ -66,6 +72,7 @@ export function Home({ onNavigate }: HomeProps) {
   const [taskExam, setTaskExam] = useState<TaskExam>(user?.examMode || 'AFCAT');
   const [subject, setSubject] = useState(EXAM_CONFIGS[user?.examMode || 'AFCAT'].subjects[0]);
   const [linkedTestId, setLinkedTestId] = useState('');
+  const [deadlineTime, setDeadlineTime] = useState(DEFAULT_TASK_DEADLINE_TIME);
   const [formError, setFormError] = useState<string | null>(null);
   const [submittingTask, setSubmittingTask] = useState(false);
   const submittingTaskRef = useRef(false);
@@ -89,6 +96,8 @@ export function Home({ onNavigate }: HomeProps) {
   const pausedList = Object.values(pausedAttempts);
 
   const isSoloRoom = room.memberIds.length <= 1;
+  const todayKey = getTodayDateKey(new Date(nowMs));
+  const dayEndTime = getLatestDayEndTime(tasks, todayKey);
 
   const resolveLinkedPaper = (testId: string): TestPaper | null => {
     const inTests = tests.find((t) => t.id === testId);
@@ -156,6 +165,7 @@ export function Home({ onNavigate }: HomeProps) {
     setSubject(EXAM_CONFIGS[user.examMode].subjects[0]);
     setTitle('');
     setLinkedTestId('');
+    setDeadlineTime(DEFAULT_TASK_DEADLINE_TIME);
     setFormError(null);
     setShowAddTaskModal(true);
   };
@@ -167,6 +177,7 @@ export function Home({ onNavigate }: HomeProps) {
       setFormError('Write a short task name (at least 3 characters).');
       return;
     }
+    const chosenDeadline = normalizeDeadlineTime(deadlineTime);
     let linkedTest: { id: string; title: string } | null = null;
     if (linkedTestId) {
       const p = resolveLinkedPaper(linkedTestId);
@@ -176,10 +187,11 @@ export function Home({ onNavigate }: HomeProps) {
     setSubmittingTask(true);
     setFormError(null);
     try {
-      const ok = await proposeTask(title, taskExam, subject, linkedTest);
+      const ok = await proposeTask(title, taskExam, subject, linkedTest, chosenDeadline);
       if (ok) {
         setTitle('');
         setLinkedTestId('');
+        setDeadlineTime(DEFAULT_TASK_DEADLINE_TIME);
         setFormError(null);
         setShowAddTaskModal(false);
       }
@@ -216,7 +228,7 @@ export function Home({ onNavigate }: HomeProps) {
             Today
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            {modeMeta.description} · Daily task deadline: <span className="font-mono font-medium text-slate-800">22:30</span>
+            {modeMeta.description} · Day ends at <span className="font-mono font-medium text-slate-800">{dayEndTime}</span>
           </p>
         </div>
 
@@ -320,7 +332,7 @@ export function Home({ onNavigate }: HomeProps) {
               <h2 id="active-heading" className="text-base font-semibold text-slate-900">
                 Today’s Tasks ({activeTasks.length})
               </h2>
-              <span className="text-xs text-slate-500">Shared instantly · Due 22:30</span>
+              <span className="text-xs text-slate-500">Shared instantly · Day ends {dayEndTime}</span>
             </div>
 
             {activeTasks.length === 0 ? (
@@ -339,7 +351,9 @@ export function Home({ onNavigate }: HomeProps) {
                 {activeTasks.map((task) => {
                   const iDone = Boolean(task.completedBy[user.uid]);
                   const isTestLinked = Boolean(task.linkedTestId);
-                  const deadlineMs = new Date(task.deadlineAt || getDailyDeadlineIso(task.dateKey)).getTime();
+                  const deadlineIso = task.deadlineAt || getDailyDeadlineIso(task.dateKey);
+                  const deadlineLabel = extractDeadlineTimeLabel(deadlineIso);
+                  const deadlineMs = new Date(deadlineIso).getTime();
                   const remainingMs = deadlineMs - nowMs;
                   const isUrgent = remainingMs > 0 && remainingMs < 30 * 60 * 1000;
                   const isWarn = remainingMs >= 30 * 60 * 1000 && remainingMs < 2 * 60 * 60 * 1000;
@@ -379,7 +393,7 @@ export function Home({ onNavigate }: HomeProps) {
                               {task.title}
                             </p>
                             <p className="text-xs text-slate-500 mt-1">
-                              {task.exam} · {task.subject}
+                              {task.exam} · {task.subject} · Due <span className="font-mono">{deadlineLabel}</span>
                               {isTestLinked ? ' · Auto-completes after test' : ''}
                             </p>
 
@@ -394,7 +408,7 @@ export function Home({ onNavigate }: HomeProps) {
                               }`}
                             >
                               <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                              {formatCountdown(remainingMs)}
+                              {formatCountdown(remainingMs, deadlineLabel)}
                             </p>
                           </div>
                         </div>
@@ -461,7 +475,7 @@ export function Home({ onNavigate }: HomeProps) {
                   Incomplete Tasks ({incompleteTasks.length})
                 </h2>
                 <span className="text-xs text-rose-700">
-                  {isSoloRoom ? 'Past 22:30 deadline' : 'Needs everyone to click Remove'}
+                  {isSoloRoom ? 'Past task deadline' : 'Needs everyone to click Remove'}
                 </span>
               </div>
 
@@ -475,13 +489,14 @@ export function Home({ onNavigate }: HomeProps) {
                   const waitingToRemove = room.memberIds
                     .filter((mId) => !requests.includes(mId))
                     .map(firstNameOf);
+                  const taskDeadlineLabel = extractDeadlineTimeLabel(task.deadlineAt);
 
                   return (
                     <div key={task.id} className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-slate-900">{task.title}</p>
                         <p className="text-xs text-slate-600 mt-1">
-                          {formatTaskDate(task.dateKey)} · Deadline 22:30 · {task.exam} · {task.subject}
+                          {formatTaskDate(task.dateKey)} · Deadline {taskDeadlineLabel} · {task.exam} · {task.subject}
                         </p>
                         <p className="text-xs text-rose-800 font-medium mt-1.5">
                           Not completed by: {missedNames.join(', ')}
@@ -661,7 +676,9 @@ export function Home({ onNavigate }: HomeProps) {
                 <h3 id="add-task-title" className="text-base font-semibold text-slate-900">
                   Add Daily Task
                 </h3>
-                <p className="text-xs text-slate-500 mt-0.5">Appears immediately for everyone · Due 22:30</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Appears immediately for everyone · Default {DEFAULT_TASK_DEADLINE_TIME}, max {MAX_TASK_DEADLINE_TIME}
+                </p>
               </div>
               <button
                 type="button"
@@ -722,6 +739,45 @@ export function Home({ onNavigate }: HomeProps) {
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
+              </div>
+              <div>
+                <label htmlFor="task-deadline" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Deadline time <span className="text-slate-400 font-normal">(optional · max {MAX_TASK_DEADLINE_TIME})</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="task-deadline"
+                    type="time"
+                    max={MAX_TASK_DEADLINE_TIME}
+                    value={deadlineTime}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setDeadlineTime('');
+                        return;
+                      }
+                      setDeadlineTime(val > MAX_TASK_DEADLINE_TIME ? MAX_TASK_DEADLINE_TIME : val);
+                    }}
+                    className="flex-1 min-w-[130px] px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                  />
+                  {(['22:30', '23:00', '23:30'] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDeadlineTime(preset)}
+                      className={`px-2.5 py-2 text-xs font-mono rounded-lg border cursor-pointer transition-colors ${
+                        normalizeDeadlineTime(deadlineTime) === preset
+                          ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Leave empty for {DEFAULT_TASK_DEADLINE_TIME}. Today&apos;s day-end follows the latest task deadline.
+                </p>
               </div>
               <div>
                 <label htmlFor="task-link-test" className="block text-xs font-medium text-slate-700 mb-1.5">

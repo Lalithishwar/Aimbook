@@ -98,7 +98,7 @@ export function AvatarImage({
           alt={name}
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="w-full h-full object-cover"
+          className="block w-full h-full object-cover"
         />
       ) : (
         <span className={textClassName}>{getInitials(name)}</span>

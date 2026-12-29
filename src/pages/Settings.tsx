@@ -1,9 +1,20 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Bell, Copy, Download, LogOut, RefreshCw, Shield, ShieldAlert, Smartphone, Volume2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Bell,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  LogOut,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+  Volume2,
+} from 'lucide-react';
 import { fetchAvailableAppUpdate, openApkDownloadUrl } from '../components/AppUpdateBanner';
 import { HardExitModal } from '../components/HardExitModal';
 import { ProfileEditor } from '../components/ProfileEditor';
-import { PWAInstallButton } from '../components/PWAInstallButton';
 import { APP_VERSION, APP_VERSION_CODE } from '../config/appVersion';
 import { useAimbook } from '../context/AimbookContext';
 import { fetchPushServerStatus } from '../firebase/notifications';
@@ -31,8 +42,9 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
   const [pushServerReady, setPushServerReady] = useState<boolean | null>(null);
   const [enablingPush, setEnablingPush] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [hasCheckedUpdate, setHasCheckedUpdate] = useState(false);
   const [foundUpdate, setFoundUpdate] = useState<AppUpdateInfo | null>(null);
-  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [copiedUpdateUrl, setCopiedUpdateUrl] = useState(false);
 
   useEffect(() => {
     void fetchPushServerStatus().then(setPushServerReady);
@@ -41,19 +53,25 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
-    setUpdateMsg(null);
     try {
       const info = await fetchAvailableAppUpdate();
-      if (info) {
-        setFoundUpdate(info);
-        setUpdateMsg(`New version v${info.latestVersion} is ready to download.`);
-      } else {
-        setFoundUpdate(null);
-        setUpdateMsg(`You are on the latest version (v${APP_VERSION}).`);
-      }
+      setFoundUpdate(info);
+      setHasCheckedUpdate(true);
     } finally {
       setCheckingUpdate(false);
     }
+  };
+
+  const handleCopyUpdateLink = () => {
+    if (!foundUpdate) return;
+    navigator.clipboard
+      ?.writeText(foundUpdate.apkDownloadUrl)
+      .then(() => {
+        setCopiedUpdateUrl(true);
+        pushToast('Update link copied.', 'success');
+        window.setTimeout(() => setCopiedUpdateUrl(false), 2000);
+      })
+      .catch(() => {});
   };
 
   if (!user || !room) return null;
@@ -68,12 +86,12 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
           setPushStatus(
             res.nativeReady
               ? 'Lock-screen alerts turned on for this Android phone.'
-              : 'Notification permission allowed. To wake this phone when closed, add GOOGLE_SERVICES_JSON in GitHub Secrets and rebuild the APK.',
+              : 'Notification permission allowed. Closed-app alerts require the latest updated app.',
           );
         } else if (res.token) {
           setPushStatus('Lock-screen alerts turned on for this device.');
         } else {
-          setPushStatus('In-app alerts turned on. Add your VAPID key to enable closed-app web alerts.');
+          setPushStatus('In-app alerts turned on.');
         }
         pushToast('Notifications turned on.', 'success');
       } else if (res.permission === 'denied') {
@@ -103,7 +121,7 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
           Settings
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Manage your room, alerts, Android app download, and account.
+          Manage your profile, room, app updates, alerts, and account.
         </p>
       </section>
 
@@ -167,54 +185,94 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
         </div>
       </section>
 
-      {/* Android App (APK) via GitHub Actions */}
-      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-        <div className="flex items-center gap-2 text-slate-900">
-          <Smartphone className="w-5 h-5 text-[#1D4ED8]" aria-hidden="true" />
-          <h2 className="text-base font-semibold">Android App (APK)</h2>
-        </div>
-        <p className="text-xs text-slate-600 leading-relaxed">
-          This repo includes an automatic GitHub Actions workflow (<span className="font-mono text-slate-800">.github/workflows/build-apk.yml</span>) that builds the Android APK every time you push to GitHub.
-        </p>
-        <ol className="text-xs text-slate-700 space-y-1.5 list-decimal list-inside pt-1">
-          <li>Push this project to your GitHub repository (no SHA-1 setup needed).</li>
-          <li>For closed-app lock-screen reminders on Android, add your Firebase <span className="font-mono">google-services.json</span> as a GitHub Secret named <span className="font-mono">GOOGLE_SERVICES_JSON</span>.</li>
-          <li>Open the <span className="font-semibold">Actions</span> tab in GitHub and download <span className="font-mono font-semibold text-slate-900">Aimbook-APK</span> from Artifacts.</li>
-          <li>Tap <span className="font-semibold">Sign in with Google</span> in the app — it opens the website in your browser and logs you right back in automatically.</li>
-        </ol>
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-medium text-slate-800">
-              Installed version: <span className="font-mono">v{APP_VERSION}</span> (Build {APP_VERSION_CODE})
-            </p>
-            {updateMsg && <p className="text-xs text-slate-600 mt-0.5">{updateMsg}</p>}
+      {/* App Updates */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center shrink-0">
+              <RefreshCw className={`w-5 h-5 text-[#1D4ED8] ${checkingUpdate ? 'animate-spin' : ''}`} aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">App Updates</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Current version: <span className="font-mono font-semibold text-slate-800">v{APP_VERSION}</span> (Build {APP_VERSION_CODE})
+              </p>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {foundUpdate && (
+
+          <button
+            type="button"
+            disabled={checkingUpdate}
+            onClick={() => void handleCheckUpdate()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+          </button>
+        </div>
+
+        {foundUpdate ? (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-blue-950">
+                  Update available · v{foundUpdate.latestVersion} (Build {foundUpdate.latestVersionCode})
+                </p>
+                <p className="text-xs text-blue-900/80 mt-0.5">
+                  Installs directly over your current app — your login, rooms, and results stay safe.
+                </p>
+              </div>
+              {foundUpdate.forceUpdate && (
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-blue-600 text-white shrink-0">
+                  Recommended
+                </span>
+              )}
+            </div>
+            {foundUpdate.releaseNotes && (
+              <p className="text-xs text-slate-800 bg-white border border-blue-100 rounded-lg px-3 py-2 leading-relaxed">
+                {foundUpdate.releaseNotes}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
                 onClick={() => void openApkDownloadUrl(foundUpdate.apkDownloadUrl)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                Update to v{foundUpdate.latestVersion}
+                Update Now
               </button>
-            )}
-            <button
-              type="button"
-              disabled={checkingUpdate}
-              onClick={() => void handleCheckUpdate()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} aria-hidden="true" />
-              {checkingUpdate ? 'Checking...' : 'Check for Updates'}
-            </button>
+              <button
+                type="button"
+                onClick={handleCopyUpdateLink}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                {copiedUpdateUrl ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    Copy Link
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-        </div>
-        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <p className="text-xs text-slate-500">Or install straight from your browser right now:</p>
-          <PWAInstallButton />
-        </div>
+        ) : hasCheckedUpdate ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex items-center gap-2.5 text-xs text-emerald-900">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+            <span>
+              <strong>You’re up to date.</strong> Aimbook v{APP_VERSION} is the latest version available.
+            </span>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-lg px-3.5 py-2.5">
+            Tap <strong>Check for Updates</strong> anytime to grab the latest release. Updates install directly over your current app without losing any data.
+          </p>
+        )}
       </section>
 
       {/* Notifications */}
@@ -255,7 +313,7 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
         {pushStatus && <p className="text-xs text-slate-700 font-medium">{pushStatus}</p>}
         {pushServerReady === false && (
           <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-            Closed-app push alerts are powered automatically by Firebase Cloud Functions (no server key required). Make sure the APK is built with <span className="font-mono">GOOGLE_SERVICES_JSON</span>.
+            Closed-app reminders are powered automatically by Firebase Cloud Functions.
           </p>
         )}
 

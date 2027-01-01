@@ -15,7 +15,7 @@ import {
 import { fetchAvailableAppUpdate, openApkDownloadUrl } from '../components/AppUpdateBanner';
 import { HardExitModal } from '../components/HardExitModal';
 import { ProfileEditor } from '../components/ProfileEditor';
-import { APP_VERSION, APP_VERSION_CODE } from '../config/appVersion';
+import { APP_VERSION, APP_VERSION_CODE, pickBestAppUpdate } from '../config/appVersion';
 import { useAimbook } from '../context/AimbookContext';
 import { fetchPushServerStatus } from '../firebase/notifications';
 import type { AppUpdateInfo, NavTab } from '../types';
@@ -29,6 +29,7 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
   const {
     user,
     room,
+    platformSettings,
     updateNotifPrefs,
     registerDevicePush,
     leaveRoomPermanently,
@@ -50,11 +51,18 @@ export function Settings({ onNavigate, onBack }: SettingsProps) {
     void fetchPushServerStatus().then(setPushServerReady);
   }, []);
 
+  useEffect(() => {
+    const live = pickBestAppUpdate([platformSettings.appUpdate], APP_VERSION_CODE);
+    if (live) {
+      setFoundUpdate(live);
+    }
+  }, [platformSettings.appUpdate]);
+
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
-      const info = await fetchAvailableAppUpdate();
+      const info = await fetchAvailableAppUpdate(platformSettings.appUpdate);
       setFoundUpdate(info);
       setHasCheckedUpdate(true);
     } finally {

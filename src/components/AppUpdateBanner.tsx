@@ -1,33 +1,46 @@
 import { useEffect, useState } from 'react';
 import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
+import { doc, getDoc } from 'firebase/firestore';
 import { Check, Copy, Download, X } from 'lucide-react';
-import { APP_VERSION, APP_VERSION_CODE, isSafeHttpsUrl } from '../config/appVersion';
+import {
+  APP_VERSION,
+  APP_VERSION_CODE,
+  isSafeHttpsUrl,
+  pickBestAppUpdate,
+} from '../config/appVersion';
+import { useAimbook } from '../context/AimbookContext';
+import { auth, db } from '../firebase/config';
 import type { AppUpdateInfo } from '../types';
 import { apiUrl } from '../utils/apiBase';
 
 const DISMISSED_VERSION_KEY = 'aimbook_dismissed_update_code_v1';
 
-export async function fetchAvailableAppUpdate(): Promise<AppUpdateInfo | null> {
-  try {
-    const res = await fetch(apiUrl('/api/app/version'), { cache: 'no-store' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as Partial<AppUpdateInfo>;
-    const code = Number(data.latestVersionCode || 0);
-    const url = typeof data.apkDownloadUrl === 'string' ? data.apkDownloadUrl.trim() : '';
-    if (!Number.isFinite(code) || code <= APP_VERSION_CODE) return null;
-    if (!isSafeHttpsUrl(url)) return null;
-    return {
-      latestVersion: (data.latestVersion || `${code}.0`).trim(),
-      latestVersionCode: Math.round(code),
-      apkDownloadUrl: url,
-      releaseNotes: (data.releaseNotes || '').trim(),
-      forceUpdate: Boolean(data.forceUpdate),
-      updatedAt: data.updatedAt,
-    };
-  } catch {
-    return null;
-  }
+export async function fetchAvailableAppUpdate(
+  liveConfigUpdate?: Partial<AppUpdateInfo> | null,
+): Promise<AppUpdateInfo | null> {
+  const candidates: Array<Partial<AppUpdateInfo> | null | undefined> = [liveConfigUpdate];
+
+  const [firestoreResult, apiResult] = await Promise.allSettled([
+    auth.currentUser
+      ? getDoc(doc(db, 'platformConfig', 'global')).then((snap) => {
+          if (!snap.exists()) return null;
+          const d = snap.data();
+          return d.appUpdate && typeof d.appUpdate === 'object'
+            ? (d.appUpdate as Partial<AppUpdateInfo>)
+            : null;
+        })
+      : Promise.resolve(null),
+    fetch(apiUrl('/api/app/version'), { cache: 'no-store' }).then(async (res) => {
+      if (!res.ok) return null;
+      return (await res.json()) as Partial<AppUpdateInfo>;
+    }),
+  ]);
+
+  if (firestoreResult.status === 'fulfilled') candidates.push(firestoreResult.value);
+  if (apiResult.status === 'fulfilled') candidates.push(apiResult.value);
+
+  return pickBestAppUpdate(candidates, APP_VERSION_CODE);
 }
 
 export async function openApkDownloadUrl(url: string): Promise<void> {
@@ -52,6 +65,7 @@ export async function openApkDownloadUrl(url: string): Promise<void> {
 }
 
 export function AppUpdateBanner() {
+  const { platformSettings } = useAimbook();
   const [update, setUpdate] = useState<AppUpdateInfo | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -60,7 +74,7 @@ export function AppUpdateBanner() {
     // Only auto-prompt inside the installed Android APK
     if (!Capacitor.isNativePlatform()) return;
     let active = true;
-    void fetchAvailableAppUpdate().then((info) => {
+    const applyUpdate = (info: AppUpdateInfo | null) => {
       if (!active || !info) return;
       if (!info.forceUpdate) {
         try {
@@ -70,12 +84,20 @@ export function AppUpdateBanner() {
           // Ignore storage read errors
         }
       }
+      setDismissed(false);
       setUpdate(info);
-    });
+    };
+
+    const liveBest = pickBestAppUpdate([platformSettings.appUpdate], APP_VERSION_CODE);
+    if (liveBest) {
+      applyUpdate(liveBest);
+    }
+
+    void fetchAvailableAppUpdate(platformSettings.appUpdate).then(applyUpdate);
     return () => {
       active = false;
     };
-  }, []);
+  }, [platformSettings.appUpdate]);
 
   if (!update || (dismissed && !update.forceUpdate)) return null;
 

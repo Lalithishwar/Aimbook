@@ -34,6 +34,7 @@ import {
   validateHardExitPhrase,
 } from './examEngine';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
+import { pickBestAppUpdate } from '../config/appVersion';
 import type { Question, RoomNotification, RoomTask, TestAttempt } from '../types';
 
 const sampleQuestions: Question[] = [
@@ -654,3 +655,57 @@ test('deduplicateNotifications collapses duplicate completions/nudges and format
   assert.equal(formatUpdateTimestamp('invalid-date', baseNow), '');
 });
 
+test('pickBestAppUpdate validates HTTPS URLs, compares build codes, and picks the newest release', () => {
+  const httpsApk = 'https://github.com/Lalithishwar/Aimbook/releases/latest/download/Aimbook.apk';
+
+  // Returns null when no candidate is strictly newer than installed version
+  assert.equal(pickBestAppUpdate([null, undefined, {}], 7), null);
+  assert.equal(
+    pickBestAppUpdate(
+      [
+        { latestVersion: '1.0.5', latestVersionCode: 6, apkDownloadUrl: httpsApk },
+        { latestVersion: '1.0.6', latestVersionCode: 7, apkDownloadUrl: httpsApk },
+      ],
+      7,
+    ),
+    null,
+  );
+
+  // Rejects empty, malformed, and non-HTTPS URLs
+  assert.equal(
+    pickBestAppUpdate(
+      [
+        { latestVersion: '1.0.7', latestVersionCode: 8, apkDownloadUrl: '' },
+        { latestVersion: '1.0.7', latestVersionCode: 8, apkDownloadUrl: 'http://example.com/Aimbook.apk' },
+        { latestVersion: '1.0.7', latestVersionCode: 8, apkDownloadUrl: 'javascript:alert(1)' },
+      ],
+      7,
+    ),
+    null,
+  );
+
+  // Picks highest valid build code across Firestore vs stale API and ignores invalid higher code
+  const chosen = pickBestAppUpdate(
+    [
+      { latestVersion: '1.0.7', latestVersionCode: 8, apkDownloadUrl: httpsApk, releaseNotes: 'Old API' },
+      {
+        latestVersion: ' 1.0.8 ',
+        latestVersionCode: 9,
+        apkDownloadUrl: `  ${httpsApk}  `,
+        releaseNotes: '  Permanent Firestore update check  ',
+        forceUpdate: true,
+        updatedAt: '2027-01-01T10:00:00.000Z',
+      },
+      { latestVersion: '2.0.0', latestVersionCode: 20, apkDownloadUrl: 'http://insecure.example/app.apk' },
+    ],
+    7,
+  );
+  assert.deepEqual(chosen, {
+    latestVersion: '1.0.8',
+    latestVersionCode: 9,
+    apkDownloadUrl: httpsApk,
+    releaseNotes: 'Permanent Firestore update check',
+    forceUpdate: true,
+    updatedAt: '2027-01-01T10:00:00.000Z',
+  });
+});

@@ -24,6 +24,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -77,6 +78,7 @@ import type {
 import {
   calculateAutoDurationSeconds,
   canRemoveIncompleteTask,
+  deduplicateNotifications,
   deduplicateTasks,
   evaluateInstantTaskStatus,
   evaluateTaskStatus,
@@ -701,7 +703,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
     const notifPath = `rooms/${activeRoomId}/notifications`;
     const unsubNotifs = onSnapshot(
-      query(collection(db, notifPath), limit(100)),
+      query(collection(db, notifPath), orderBy('createdAt', 'desc'), limit(100)),
       (snap) => {
         const list: RoomNotification[] = snap.docs.map((nDoc) => {
           const d = nDoc.data();
@@ -728,7 +730,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
           }
         }
         list.forEach((n) => notifSeenRef.current.add(n.id));
-        setNotifications(list);
+        setNotifications(deduplicateNotifications(list));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, notifPath),
     );
@@ -1541,17 +1543,25 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
           status: nextStatus,
         });
         if (markingDone) {
-          await pushRoomNotification(
-            room.id,
-            'COMPLETION',
-            `${user.name.split(' ')[0]} finished "${existingTask.title}".`,
+          const msg = `${user.name.split(' ')[0]} finished "${existingTask.title}".`;
+          const normMsg = msg.trim().toLowerCase().replace(/\s+/g, ' ');
+          const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+          const alreadyNotified = notifications.some(
+            (n) =>
+              n.type === 'COMPLETION' &&
+              n.fromUid === user.uid &&
+              n.message.trim().toLowerCase().replace(/\s+/g, ' ') === normMsg &&
+              new Date(n.createdAt).getTime() >= cutoffMs,
           );
+          if (!alreadyNotified) {
+            await pushRoomNotification(room.id, 'COMPLETION', msg);
+          }
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `rooms/${room.id}/tasks/${taskId}`);
       }
     },
-    [pushRoomNotification, pushToast, room, tasks, user],
+    [notifications, pushRoomNotification, pushToast, room, tasks, user],
   );
 
   const requestRemoveTask = useCallback(

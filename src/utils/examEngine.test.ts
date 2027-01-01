@@ -4,6 +4,7 @@ import {
   calculateAutoDurationSeconds,
   canRemoveIncompleteTask,
   computeHeadToHead,
+  deduplicateNotifications,
   deduplicateTasks,
   evaluateInstantTaskStatus,
   evaluateTaskStatus,
@@ -12,6 +13,7 @@ import {
   findDuplicateTask,
   formatCountdown,
   formatTimer,
+  formatUpdateTimestamp,
   getDailyDeadlineIso,
   getLatestDayEndTime,
   getMarkingForTest,
@@ -32,7 +34,7 @@ import {
   validateHardExitPhrase,
 } from './examEngine';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
-import type { Question, RoomTask, TestAttempt } from '../types';
+import type { Question, RoomNotification, RoomTask, TestAttempt } from '../types';
 
 const sampleQuestions: Question[] = [
   {
@@ -577,3 +579,78 @@ test('video URL validation, YouTube thumbnail extraction, host label, and test s
   assert.equal(getTestSourceLabel('DAILY_AI'), 'AI Test');
   assert.equal(getTestSourceLabel('ADMIN'), 'Admin');
 });
+
+test('deduplicateNotifications collapses duplicate completions/nudges and formatUpdateTimestamp formats cleanly', () => {
+  const sample: RoomNotification[] = [
+    {
+      id: 'n1',
+      type: 'COMPLETION',
+      fromUid: 'amit',
+      fromName: 'Amit',
+      toUid: null,
+      message: 'Amit finished "Only revise time and work".',
+      createdAt: '2027-01-01T08:00:00.000Z',
+    },
+    {
+      id: 'n2',
+      type: 'COMPLETION',
+      fromUid: 'amit',
+      fromName: 'Amit',
+      toUid: null,
+      message: 'Amit finished "Only revise time and work".',
+      createdAt: '2027-01-01T08:02:00.000Z',
+    },
+    {
+      id: 'n3',
+      type: 'COMPLETION',
+      fromUid: 'arjun',
+      fromName: 'Arjun',
+      toUid: null,
+      message: 'Arjun finished "Complete reasoning class till 4 hours".',
+      createdAt: '2027-01-01T09:00:00.000Z',
+    },
+    {
+      id: 'n4',
+      type: 'NUDGE',
+      fromUid: 'lalit',
+      fromName: 'Lalit',
+      toUid: 'amit',
+      message: 'Lalit reminded Amit to finish maths.',
+      createdAt: '2027-01-01T09:05:00.000Z',
+    },
+    {
+      id: 'n5',
+      type: 'NUDGE',
+      fromUid: 'lalit',
+      fromName: 'Lalit',
+      toUid: 'amit',
+      message: 'Lalit reminded Amit to finish maths.',
+      createdAt: '2027-01-01T09:05:30.000Z',
+    },
+    {
+      id: 'n6',
+      type: 'NUDGE',
+      fromUid: 'lalit',
+      fromName: 'Lalit',
+      toUid: 'amit',
+      message: 'Lalit reminded Amit to finish maths.',
+      createdAt: '2027-01-01T09:10:00.000Z',
+    },
+  ];
+
+  const deduped = deduplicateNotifications(sample);
+  assert.equal(deduped.length, 4);
+  assert.equal(deduped[0].id, 'n6'); // newest nudge kept
+  assert.equal(deduped[1].id, 'n5'); // > 60s gap keeps earlier nudge
+  assert.equal(deduped[2].id, 'n3'); // Arjun completion
+  assert.equal(deduped[3].id, 'n2'); // newest Amit completion kept
+
+  const baseNow = new Date(2027, 0, 1, 15, 30, 0).getTime();
+  assert.equal(formatUpdateTimestamp(new Date(baseNow - 20_000).toISOString(), baseNow), 'Just now');
+  assert.equal(formatUpdateTimestamp(new Date(baseNow - 5 * 60_000).toISOString(), baseNow), '5m ago');
+  assert.match(formatUpdateTimestamp(new Date(baseNow - 3 * 3600_000).toISOString(), baseNow), /^Today,/);
+  assert.match(formatUpdateTimestamp(new Date(baseNow - 24 * 3600_000).toISOString(), baseNow), /^Yesterday,/);
+  assert.match(formatUpdateTimestamp(new Date(baseNow - 5 * 24 * 3600_000).toISOString(), baseNow), /\d+ \w+,/);
+  assert.equal(formatUpdateTimestamp('invalid-date', baseNow), '');
+});
+

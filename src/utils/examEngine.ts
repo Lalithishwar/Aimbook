@@ -4,6 +4,7 @@ import type {
   ExamMode,
   MarkingScheme,
   Question,
+  RoomNotification,
   RoomTask,
   TaskStatus,
   TestAttempt,
@@ -624,4 +625,69 @@ export function getTestSourceLabel(source: string): string {
   }
 }
 
+/**
+ * Collapses repeated identical room updates (such as tick/untick/re-tick completion spam),
+ * keeping the newest entry for each unique event.
+ */
+export function deduplicateNotifications(list: RoomNotification[]): RoomNotification[] {
+  const sorted = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const result: RoomNotification[] = [];
+  const seenExact = new Set<string>();
+  const lastNudgeTs = new Map<string, number>();
 
+  for (const item of sorted) {
+    const normMsg = (item.message || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const baseKey = `${item.type}::${item.fromUid}::${item.toUid || ''}::${normMsg}`;
+    if (item.type === 'NUDGE') {
+      const ts = new Date(item.createdAt).getTime();
+      const prevTs = lastNudgeTs.get(baseKey);
+      if (
+        Number.isFinite(ts) &&
+        prevTs !== undefined &&
+        Math.abs(prevTs - ts) < 60_000
+      ) {
+        continue;
+      }
+      if (Number.isFinite(ts)) lastNudgeTs.set(baseKey, ts);
+      result.push(item);
+      continue;
+    }
+
+    if (seenExact.has(baseKey)) continue;
+    seenExact.add(baseKey);
+    result.push(item);
+  }
+
+  return result;
+}
+
+/** Formats an update ISO timestamp as a short readable label (e.g., "5m ago", "Today, 3:35 PM", "29 Dec"). */
+export function formatUpdateTimestamp(iso?: string | null, nowMs: number = Date.now()): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  const ts = date.getTime();
+  if (Number.isNaN(ts)) return '';
+
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+
+  const now = new Date(nowMs);
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const timeStr = date.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  if (sameDay) return `Today, ${timeStr}`;
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    date.getFullYear() === yesterday.getFullYear() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getDate() === yesterday.getDate();
+  if (isYesterday) return `Yesterday, ${timeStr}`;
+
+  const dateStr = date.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  return `${dateStr}, ${timeStr}`;
+}

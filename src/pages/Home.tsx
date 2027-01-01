@@ -33,6 +33,7 @@ import {
   extractDeadlineTimeLabel,
   formatCountdown,
   formatTimer,
+  formatUpdateTimestamp,
   getDailyDeadlineIso,
   getLatestDayEndTime,
   getSafeExternalUrl,
@@ -85,6 +86,7 @@ export function Home({ onNavigate }: HomeProps) {
   const [formError, setFormError] = useState<string | null>(null);
   const [submittingTask, setSubmittingTask] = useState(false);
   const [doneVisibleCount, setDoneVisibleCount] = useState(10);
+  const [updatesVisibleCount, setUpdatesVisibleCount] = useState(8);
   const submittingTaskRef = useRef(false);
 
   useEffect(() => {
@@ -775,28 +777,69 @@ export function Home({ onNavigate }: HomeProps) {
           )}
 
           <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <h2 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-100">
-              Updates
-            </h2>
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Updates {notifications.length > 0 ? `(${notifications.length})` : ''}
+              </h2>
+              {notifications.length > 8 && (
+                <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  {Math.min(updatesVisibleCount, notifications.length)}/{notifications.length}
+                </span>
+              )}
+            </div>
             {notifications.length === 0 ? (
               <p className="text-xs text-slate-500 mt-3">No new updates yet.</p>
             ) : (
-              <ul className="mt-3 space-y-3">
-                {notifications.slice(0, 5).map((n) => (
-                  <li key={n.id} className="text-xs text-slate-600 leading-relaxed">
-                    <span className="font-medium text-slate-900">
-                      {n.type === 'NUDGE'
-                        ? 'Reminder'
-                        : n.type === 'COMPLETION'
-                          ? 'Done'
-                          : n.type === 'TEST_PUBLISHED'
-                            ? 'New Test'
-                            : 'Task'}
-                    </span>{' '}
-                    · {n.message}
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className="mt-3 space-y-3">
+                  {notifications.slice(0, updatesVisibleCount).map((n) => {
+                    const timeLabel = formatUpdateTimestamp(n.createdAt, nowMs);
+                    return (
+                      <li key={n.id} className="text-xs text-slate-600 leading-relaxed">
+                        <div>
+                          <span className="font-medium text-slate-900">
+                            {n.type === 'NUDGE'
+                              ? 'Reminder'
+                              : n.type === 'COMPLETION'
+                                ? 'Done'
+                                : n.type === 'TEST_PUBLISHED'
+                                  ? 'New Test'
+                                  : 'Task'}
+                          </span>{' '}
+                          · {n.message}
+                        </div>
+                        {timeLabel && (
+                          <p className="text-[11px] text-slate-400 mt-0.5">{timeLabel}</p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                {(notifications.length > updatesVisibleCount || updatesVisibleCount > 8) && (
+                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-center gap-3">
+                    {notifications.length > updatesVisibleCount && (
+                      <button
+                        type="button"
+                        onClick={() => setUpdatesVisibleCount((c) => c + 10)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] cursor-pointer"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                        Show more ({notifications.length - updatesVisibleCount} older)
+                      </button>
+                    )}
+                    {updatesVisibleCount > 8 && (
+                      <button
+                        type="button"
+                        onClick={() => setUpdatesVisibleCount(8)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        Show less
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </aside>

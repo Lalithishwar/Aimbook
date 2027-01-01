@@ -47,6 +47,9 @@
         "deadlineAt": { "type": "string", "format": "date-time" },
         "linkedTestId": { "type": "string", "maxLength": 128 },
         "linkedTestTitle": { "type": "string", "maxLength": 160 },
+        "videoUrl": { "type": "string", "maxLength": 500 },
+        "videoCaption": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 600 },
         "removalRequests": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -143,6 +146,35 @@
         "grantedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["grantedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Global admin announcement banner persisted in Firestore so hide/delete sticks permanently.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 400 },
+        "exam": { "type": "string", "enum": ["AFCAT", "CDS", "BOTH"] },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "exam", "active", "createdAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Global Aimbook app configuration and Android update prompt persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "maxLength": 40 },
+        "allowAiGeneration": { "type": "boolean" },
+        "dailyAiLimitPerRoom": { "type": "number" },
+        "defaultExamMode": { "type": "string", "enum": ["AFCAT", "CDS"] },
+        "maintenanceBanner": { "type": "string", "maxLength": 240 },
+        "appUpdate": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appName", "allowAiGeneration", "dailyAiLimitPerRoom", "defaultExamMode", "maintenanceBanner"]
     }
   },
   "firestore": {
@@ -181,6 +213,14 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Trusted admin role markers."
+    },
+    "/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Global admin announcements persisted permanently across deployments."
+    },
+    "/platformConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Global Aimbook platform settings and Android update prompt."
     }
   }
 }

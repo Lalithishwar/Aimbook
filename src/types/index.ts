@@ -53,6 +53,9 @@ export interface RoomTask {
   deadlineAt?: string;
   linkedTestId?: string | null;
   linkedTestTitle?: string | null;
+  videoUrl?: string | null;
+  videoCaption?: string | null;
+  notes?: string | null;
   removalRequests?: string[];
   createdAt: string;
 }

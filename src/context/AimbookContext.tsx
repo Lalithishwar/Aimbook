@@ -35,7 +35,6 @@ import {
   db,
   handleFirestoreError,
   OperationType,
-  testFirestoreConnection,
 } from '../firebase/config';
 import {
   clearHandoffState,
@@ -54,7 +53,7 @@ import {
   type PushRegistrationResult,
   type PushSendOutcome,
 } from '../firebase/notifications';
-import { SEED_ANNOUNCEMENTS, SEED_QUESTIONS } from '../data/seedData';
+import { SEED_QUESTIONS } from '../data/seedData';
 import { DEFAULT_AVATAR, isValidAvatarUrl } from '../utils/profileAvatars';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
 import { apiUrl } from '../utils/apiBase';
@@ -85,15 +84,67 @@ import {
   generateInviteCode,
   getDailyDeadlineIso,
   getMarkingForTest,
+  getNextReattemptInfo,
+  getSafeExternalUrl,
   getTodayDateKey,
   isTestLinkedInTasks,
   normalizeDeadlineTime,
   normalizeExamMode,
   normalizeTaskTitle,
+  parseCompletionTestTitle,
   scoreAttempt,
 } from '../utils/examEngine';
 
 const PAUSED_STORAGE_KEY = 'aimbook_paused_attempts_v1';
+const SESSION_CACHE_KEY = 'aimbook_session_cache_v1';
+
+interface SessionCachePayload {
+  user: UserProfile;
+  room: Room | null;
+  tasks?: RoomTask[];
+  announcements?: AdminAnnouncement[];
+}
+
+function readSessionCache(): SessionCachePayload | null {
+  try {
+    const raw = localStorage.getItem(SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SessionCachePayload>;
+    if (!parsed || !parsed.user || typeof parsed.user.uid !== 'string' || !parsed.user.uid) {
+      return null;
+    }
+    return {
+      user: parsed.user,
+      room: parsed.room ?? null,
+      tasks: Array.isArray(parsed.tasks) ? parsed.tasks.slice(0, 40) : [],
+      announcements: Array.isArray(parsed.announcements)
+        ? parsed.announcements.filter((a) => a && a.active === true).slice(0, 20)
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionCache(payload: SessionCachePayload | null): void {
+  try {
+    if (!payload) {
+      localStorage.removeItem(SESSION_CACHE_KEY);
+      return;
+    }
+    localStorage.setItem(
+      SESSION_CACHE_KEY,
+      JSON.stringify({
+        user: payload.user,
+        room: payload.room,
+        tasks: (payload.tasks || []).slice(0, 40),
+        announcements: (payload.announcements || []).filter((a) => a.active).slice(0, 20),
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 interface TopAlertItem {
   id: string;
@@ -144,8 +195,12 @@ interface AimbookContextValue {
     subject: string,
     linkedTest?: { id: string; title: string } | null,
     deadlineTime?: string | null,
+    media?: { videoUrl?: string | null; videoCaption?: string | null; notes?: string | null },
   ) => Promise<boolean>;
   isTestInTasks: (testId: string) => boolean;
+  isMemberAttempted: (testId: string, uid: string) => boolean;
+  getAttemptedMemberIds: (testId: string) => string[];
+  readdTestAsTask: (sourcePaper: TestPaper, deadlineTime?: string | null) => Promise<boolean>;
   loadDoubtsForTest: (testId: string, questionCount: number) => Promise<void>;
   acknowledgeTask: (taskId: string) => Promise<void>;
   toggleTaskComplete: (taskId: string) => Promise<void>;
@@ -211,14 +266,17 @@ function toIsoString(val: unknown): string {
 const AimbookContext = createContext<AimbookContextValue | null>(null);
 
 export function AimbookProvider({ children }: { children: ReactNode }) {
-  const [authReady, setAuthReady] = useState(false);
+  const [initialCache] = useState<SessionCachePayload | null>(() => readSessionCache());
+  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(initialCache?.user));
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [room, setRoom] = useState<Room | null>(null);
-  const [tasks, setTasks] = useState<RoomTask[]>([]);
+  const [user, setUser] = useState<UserProfile | null>(() => initialCache?.user ?? null);
+  const [room, setRoom] = useState<Room | null>(() => initialCache?.room ?? null);
+  const [tasks, setTasks] = useState<RoomTask[]>(() => initialCache?.tasks ?? []);
   const [tests, setTests] = useState<TestPaper[]>([]);
   const [questionBank, setQuestionBank] = useState<Question[]>(SEED_QUESTIONS);
-  const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>(SEED_ANNOUNCEMENTS);
+  const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>(
+    () => initialCache?.announcements ?? [],
+  );
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(DEFAULT_SETTINGS);
   const [attemptsByTest, setAttemptsByTest] = useState<Record<string, Record<string, TestAttempt>>>({});
   const [doubtsByKey, setDoubtsByKey] = useState<Record<string, DoubtMessage[]>>({});
@@ -246,6 +304,8 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   const savedPushTokenRef = useRef<string | null>(null);
   const retestBusyRef = useRef(false);
   const globalTestsRef = useRef<TestPaper[]>([]);
+  const firestoreAnnouncementsReadyRef = useRef(false);
+  const firestoreConfigReadyRef = useRef(false);
 
   const persistPaused = useCallback((next: Record<string, PausedAttempt>) => {
     setPausedAttempts(next);
@@ -308,10 +368,10 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       if (Array.isArray(data.questions) && data.questions.length > 0) {
         setQuestionBank(data.questions);
       }
-      if (Array.isArray(data.announcements)) {
-        setAnnouncements(data.announcements);
+      if (Array.isArray(data.announcements) && !firestoreAnnouncementsReadyRef.current) {
+        setAnnouncements(data.announcements.filter((a) => a && a.active === true));
       }
-      if (data.settings) {
+      if (data.settings && !firestoreConfigReadyRef.current) {
         setPlatformSettings({
           ...data.settings,
           defaultExamMode: normalizeExamMode(data.settings.defaultExamMode),
@@ -334,10 +394,15 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Boot catalog + connection check + Firebase Auth listener
+  // Keep local session cache synced for instant frame-1 launch on next app open
+  useEffect(() => {
+    if (!user) return;
+    writeSessionCache({ user, room, tasks, announcements });
+  }, [announcements, room, tasks, user]);
+
+  // Boot catalog + Firebase Auth listener (no blocking connection probe on startup)
   useEffect(() => {
     void refreshCatalog();
-    void testFirestoreConnection();
 
     const stopAppAuthListener = listenForAppAuthCallbacks({
       onSuccess: () => {
@@ -359,8 +424,10 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setFirebaseUser(fbUser);
       if (!fbUser) {
+        writeSessionCache(null);
         setUser(null);
         setRoom(null);
+        setTasks([]);
         setAuthReady(true);
         return;
       }
@@ -401,25 +468,69 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
           });
         }
 
-        // Permanent auto-rejoin query: find any room where memberIds contains uid
-        const roomQuery = query(
-          collection(db, 'rooms'),
-          where('memberIds', 'array-contains', fbUser.uid),
-          limit(1),
-        );
-        const roomsSnap = await getDocs(roomQuery);
-        if (!roomsSnap.empty) {
-          const roomDoc = roomsSnap.docs[0];
-          profile.activeRoomId = roomDoc.id;
-          if (!snap.exists() || snap.data().activeRoomId !== roomDoc.id) {
+        // Fast path: verify existing activeRoomId directly instead of scanning rooms collection
+        let verifiedRoomId: string | null = null;
+        if (profile.activeRoomId) {
+          try {
+            const directSnap = await getDoc(doc(db, 'rooms', profile.activeRoomId));
+            if (directSnap.exists()) {
+              const rData = directSnap.data();
+              const members = Array.isArray(rData.memberIds) ? rData.memberIds : [];
+              if (members.includes(fbUser.uid)) {
+                verifiedRoomId = directSnap.id;
+                setRoom({
+                  id: directSnap.id,
+                  name: rData.name,
+                  inviteCode: rData.inviteCode,
+                  memberIds: members,
+                  members: rData.members || {},
+                  sharedStreak: Number(rData.sharedStreak || 0),
+                  createdAt: toIsoString(rData.createdAt),
+                  lastActivityAt: toIsoString(rData.lastActivityAt),
+                });
+              }
+            }
+          } catch {
+            // Fall through to permanent auto-rejoin query
+          }
+        }
+
+        if (!verifiedRoomId) {
+          const roomQuery = query(
+            collection(db, 'rooms'),
+            where('memberIds', 'array-contains', fbUser.uid),
+            limit(1),
+          );
+          const roomsSnap = await getDocs(roomQuery);
+          if (!roomsSnap.empty) {
+            const roomDoc = roomsSnap.docs[0];
+            verifiedRoomId = roomDoc.id;
+            const rData = roomDoc.data();
+            setRoom({
+              id: roomDoc.id,
+              name: rData.name,
+              inviteCode: rData.inviteCode,
+              memberIds: rData.memberIds || [],
+              members: rData.members || {},
+              sharedStreak: Number(rData.sharedStreak || 0),
+              createdAt: toIsoString(rData.createdAt),
+              lastActivityAt: toIsoString(rData.lastActivityAt),
+            });
+            if (!snap.exists() || snap.data().activeRoomId !== roomDoc.id) {
+              await updateDoc(userRef, {
+                activeRoomId: roomDoc.id,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } else if (profile.activeRoomId) {
             await updateDoc(userRef, {
-              activeRoomId: roomDoc.id,
+              activeRoomId: null,
               updatedAt: serverTimestamp(),
             });
           }
-        } else {
-          profile.activeRoomId = null;
         }
+
+        profile.activeRoomId = verifiedRoomId;
         setUser(profile);
       } catch (err) {
         console.error('Auth profile load error:', err);
@@ -435,12 +546,67 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     };
   }, [pushToast, refreshCatalog]);
 
-  // Live Firestore subscriptions when signed into a room
+  // Live Firestore subscriptions when signed into a room (wait until Auth matches cached user)
   const activeRoomId = user?.activeRoomId ?? null;
   const currentUid = user?.uid ?? null;
+  const authedUid = firebaseUser?.uid ?? null;
+
+  // Real-time Firestore listeners for permanent announcements & platform settings
+  useEffect(() => {
+    if (!authedUid) return;
+
+    const unsubAnnouncements = onSnapshot(
+      query(collection(db, 'announcements'), limit(50)),
+      (snap) => {
+        firestoreAnnouncementsReadyRef.current = true;
+        const list: AdminAnnouncement[] = snap.docs
+          .map((aDoc) => {
+            const d = aDoc.data();
+            return {
+              id: aDoc.id,
+              title: String(d.title || ''),
+              message: String(d.message || ''),
+              exam: (d.exam === 'AFCAT' || d.exam === 'CDS' ? d.exam : 'BOTH') as TaskExam,
+              active: Boolean(d.active),
+              createdAt: toIsoString(d.createdAt),
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setAnnouncements(list.filter((a) => a.active));
+      },
+      (err) => {
+        console.warn('Announcements listener skipped:', err);
+      },
+    );
+
+    const unsubPlatformConfig = onSnapshot(
+      doc(db, 'platformConfig', 'global'),
+      (snap) => {
+        if (!snap.exists()) return;
+        firestoreConfigReadyRef.current = true;
+        const d = snap.data();
+        setPlatformSettings({
+          appName: String(d.appName || 'Aimbook'),
+          allowAiGeneration: d.allowAiGeneration !== false,
+          dailyAiLimitPerRoom: Number(d.dailyAiLimitPerRoom || 5),
+          defaultExamMode: normalizeExamMode(d.defaultExamMode),
+          maintenanceBanner: String(d.maintenanceBanner || ''),
+          appUpdate: d.appUpdate && typeof d.appUpdate === 'object' ? d.appUpdate : undefined,
+        });
+      },
+      (err) => {
+        console.warn('Platform config listener skipped:', err);
+      },
+    );
+
+    return () => {
+      unsubAnnouncements();
+      unsubPlatformConfig();
+    };
+  }, [authedUid]);
 
   useEffect(() => {
-    if (!activeRoomId || !currentUid) return;
+    if (!activeRoomId || !currentUid || authedUid !== currentUid) return;
 
     const roomPath = `rooms/${activeRoomId}`;
     const unsubRoom = onSnapshot(
@@ -467,7 +633,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
     const tasksPath = `rooms/${activeRoomId}/tasks`;
     const unsubTasks = onSnapshot(
-      query(collection(db, tasksPath), limit(50)),
+      query(collection(db, tasksPath), limit(250)),
       (snap) => {
         const list: RoomTask[] = snap.docs.map((tDoc) => {
           const d = tDoc.data();
@@ -484,6 +650,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
             deadlineAt: d.deadlineAt,
             linkedTestId: d.linkedTestId ?? null,
             linkedTestTitle: d.linkedTestTitle ?? null,
+            videoUrl: d.videoUrl ?? null,
+            videoCaption: d.videoCaption ?? null,
+            notes: d.notes ?? null,
             removalRequests: Array.isArray(d.removalRequests) ? d.removalRequests : [],
             createdAt: toIsoString(d.createdAt),
           };
@@ -496,7 +665,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
     const testsPath = `rooms/${activeRoomId}/tests`;
     const unsubTests = onSnapshot(
-      query(collection(db, testsPath), limit(50)),
+      query(collection(db, testsPath), limit(150)),
       (snap) => {
         const list: TestPaper[] = snap.docs.map((tDoc) => {
           const d = tDoc.data();
@@ -532,7 +701,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
 
     const notifPath = `rooms/${activeRoomId}/notifications`;
     const unsubNotifs = onSnapshot(
-      query(collection(db, notifPath), limit(30)),
+      query(collection(db, notifPath), limit(100)),
       (snap) => {
         const list: RoomNotification[] = snap.docs.map((nDoc) => {
           const d = nDoc.data();
@@ -570,11 +739,11 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       unsubTests();
       unsubNotifs();
     };
-  }, [activeRoomId, currentUid, pushToast, triggerTopAlert]);
+  }, [activeRoomId, authedUid, currentUid, pushToast, triggerTopAlert]);
 
   // Live attempts listener for selected compare test in Firestore mode (instant mutual unlock!)
   useEffect(() => {
-    if (!activeRoomId || !currentUid || !selectedCompareTestId) return;
+    if (!activeRoomId || !currentUid || authedUid !== currentUid || !selectedCompareTestId) return;
     let unsubAll: (() => void) | null = null;
     const normalizeAttempt = (raw: Record<string, unknown>, fallbackUid: string): TestAttempt => ({
       uid: String(raw.uid || fallbackUid),
@@ -634,7 +803,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       unsubMine();
       if (unsubAll) unsubAll();
     };
-  }, [activeRoomId, currentUid, selectedCompareTestId]);
+  }, [activeRoomId, authedUid, currentUid, selectedCompareTestId]);
 
   // Discover existing attempts across ALL room tests and ALL task-linked tests (including past-deadline & done tasks)
   const probedAttemptIdsRef = useRef<Set<string>>(new Set());
@@ -643,7 +812,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   }, [activeRoomId, currentUid]);
 
   useEffect(() => {
-    if (!activeRoomId || !currentUid) return;
+    if (!activeRoomId || !currentUid || authedUid !== currentUid) return;
     const candidateIds = new Set<string>();
     for (const t of tests) candidateIds.add(t.id);
     for (const task of tasks) {
@@ -708,7 +877,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [activeRoomId, currentUid, tasks, tests]);
+  }, [activeRoomId, authedUid, currentUid, tasks, tests]);
 
   const cancelBrowserAuth = useCallback(() => {
     clearHandoffState();
@@ -742,6 +911,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
   }, [pushToast]);
 
   const signOut = useCallback(async () => {
+    writeSessionCache(null);
     setActiveTest(null);
     setActiveResumeState(null);
     setRoom(null);
@@ -749,6 +919,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     setAttemptsByTest({});
     setDoubtsByKey({});
     setNotifications([]);
+    setAnnouncements([]);
+    firestoreAnnouncementsReadyRef.current = false;
+    firestoreConfigReadyRef.current = false;
     await signOutSmart();
     setUser(null);
   }, []);
@@ -818,7 +991,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
             }
             const res = await registerDevicePush();
             if (res.permission === 'granted' && res.mode === 'native' && !res.nativeReady) {
-              pushToast('Alerts allowed. Add GOOGLE_SERVICES_JSON in GitHub to enable closed-app push.', 'info');
+              pushToast('Alerts allowed on this device.', 'info');
             }
           } else if (perm === 'granted' || perm === 'denied') {
             try {
@@ -1087,6 +1260,87 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
     [tasks],
   );
 
+  // Unified attempted status across ALL members WITHOUT leaking scores/answers before own submission.
+  // Combines: (1) readable attemptsByTest, (2) task.completedBy, (3) COMPLETION notifications.
+  const attemptedUidsByTest = useMemo(() => {
+    const byTest = new Map<string, Set<string>>();
+    const mark = (testId: string, uid: string) => {
+      if (!testId || !uid) return;
+      let set = byTest.get(testId);
+      if (!set) {
+        set = new Set<string>();
+        byTest.set(testId, set);
+      }
+      set.add(uid);
+    };
+
+    // 1. Readable attempt docs (own attempt + all squad attempts once unlocked)
+    for (const [testId, attMap] of Object.entries(attemptsByTest)) {
+      for (const [uid, att] of Object.entries(attMap)) {
+        if (att?.submitted) mark(testId, uid);
+      }
+    }
+
+    // 2. Linked tasks completedBy (readable by every member even before submitting own attempt!)
+    for (const task of tasks) {
+      if (!task.linkedTestId || !task.completedBy) continue;
+      for (const [uid, doneAt] of Object.entries(task.completedBy)) {
+        if (doneAt) mark(task.linkedTestId, uid);
+      }
+    }
+
+    // 3. COMPLETION notifications (captures tests taken outside Tasks, e.g., Mocks or Topic Papers)
+    if (notifications.length > 0) {
+      const titleToTestIds = new Map<string, string[]>();
+      const registerTitle = (rawTitle: string | null | undefined, testId: string) => {
+        if (!rawTitle || !testId) return;
+        const norm = rawTitle.trim().toLowerCase();
+        if (!norm) return;
+        const existing = titleToTestIds.get(norm);
+        if (!existing) {
+          titleToTestIds.set(norm, [testId]);
+        } else if (!existing.includes(testId)) {
+          existing.push(testId);
+        }
+      };
+
+      for (const t of tests) registerTitle(t.title, t.id);
+      for (const m of MOCK_CATALOG) registerTitle(m.title, m.id);
+      for (const p of TOPIC_PAPERS) {
+        registerTitle(p.title, p.id);
+        registerTitle(`${p.exam} ${p.subject}: ${p.title}`, p.id);
+      }
+      for (const task of tasks) {
+        if (task.linkedTestId) {
+          registerTitle(task.linkedTestTitle, task.linkedTestId);
+          registerTitle(task.title, task.linkedTestId);
+        }
+      }
+
+      for (const n of notifications) {
+        if (n.type !== 'COMPLETION' || !n.fromUid) continue;
+        const finishedTitle = parseCompletionTestTitle(n.message);
+        if (!finishedTitle) continue;
+        const matchedIds = titleToTestIds.get(finishedTitle.toLowerCase());
+        if (matchedIds) {
+          for (const tid of matchedIds) mark(tid, n.fromUid);
+        }
+      }
+    }
+
+    return byTest;
+  }, [attemptsByTest, notifications, tasks, tests]);
+
+  const isMemberAttempted = useCallback(
+    (testId: string, uid: string) => Boolean(attemptedUidsByTest.get(testId)?.has(uid)),
+    [attemptedUidsByTest],
+  );
+
+  const getAttemptedMemberIds = useCallback(
+    (testId: string) => Array.from(attemptedUidsByTest.get(testId) || []),
+    [attemptedUidsByTest],
+  );
+
   const loadDoubtsForTest = useCallback(
     async (testId: string, questionCount: number) => {
       if (!activeRoomId) return;
@@ -1133,10 +1387,21 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       subject: string,
       linkedTest?: { id: string; title: string } | null,
       deadlineTime?: string | null,
+      media?: { videoUrl?: string | null; videoCaption?: string | null; notes?: string | null },
     ): Promise<boolean> => {
       if (!user || !room) return false;
       const trimmed = title.trim().slice(0, 160);
       if (!trimmed) return false;
+
+      const rawVideoUrl = media?.videoUrl?.trim() || '';
+      const cleanVideoUrl = rawVideoUrl ? getSafeExternalUrl(rawVideoUrl) : null;
+      if (rawVideoUrl && !cleanVideoUrl) {
+        pushToast('Enter a valid http:// or https:// video link.', 'error');
+        return false;
+      }
+      const cleanVideoCaption = media?.videoCaption?.trim().slice(0, 300) || null;
+      const cleanNotes = media?.notes?.trim().slice(0, 600) || null;
+
       const today = getTodayDateKey();
       const dedupeKey = linkedTest?.id
         ? `linked::${linkedTest.id}`
@@ -1186,6 +1451,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
           deadlineAt,
           linkedTestId: linkedTest?.id ?? null,
           linkedTestTitle: linkedTest?.title ?? null,
+          videoUrl: cleanVideoUrl,
+          videoCaption: cleanVideoUrl ? cleanVideoCaption : null,
+          notes: cleanNotes,
           removalRequests: [],
           createdAt: new Date().toISOString(),
         };
@@ -1337,9 +1605,86 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       } else {
         triggerTopAlert(`Reminder sent to ${friendName}`, msg, true);
       }
-      showBrowserNotification('Aimbook Reminder', msg);
     },
     [pushRoomNotification, pushToast, room, triggerTopAlert, user],
+  );
+
+  const readdTestAsTask = useCallback(
+    async (sourcePaper: TestPaper, deadlineTime?: string | null): Promise<boolean> => {
+      if (!user || !room) return false;
+      const lockKey = `readd::${sourcePaper.id}`;
+      if (pendingTaskKeysRef.current.has(lockKey)) return false;
+      pendingTaskKeysRef.current.add(lockKey);
+      try {
+        const nextInfo = getNextReattemptInfo(sourcePaper.id, sourcePaper.title, tests, tasks);
+        const safeQuestions = sourcePaper.questions.slice(0, 150).map((q) => {
+          const cleanQ: Record<string, unknown> = {
+            id: q.id,
+            exam: q.exam,
+            subject: q.subject,
+            chapter: q.chapter,
+            yearTag: q.yearTag,
+            isStatementBased: Boolean(q.isStatementBased),
+            qText: q.qText,
+            options: q.options,
+            correctIndex: q.correctIndex,
+            explanation: q.explanation,
+          };
+          if (q.caQuarter !== undefined && q.caQuarter !== null) cleanQ.caQuarter = q.caQuarter;
+          if (q.qTextHi) cleanQ.qTextHi = q.qTextHi;
+          if (q.optionsHi) cleanQ.optionsHi = q.optionsHi;
+          return cleanQ;
+        });
+
+        await setDoc(doc(db, 'rooms', room.id, 'tests', nextInfo.id), {
+          title: nextInfo.title,
+          source: sourcePaper.source,
+          exam: sourcePaper.exam,
+          subject: sourcePaper.subject.trim().slice(0, 80) || 'Mixed Subjects',
+          durationSeconds: Math.max(60, Math.min(14400, Math.round(sourcePaper.durationSeconds))),
+          marking: { correct: sourcePaper.marking.correct, wrong: sourcePaper.marking.wrong },
+          questions: safeQuestions,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+        });
+
+        const today = getTodayDateKey();
+        const safeDeadlineTime = normalizeDeadlineTime(deadlineTime);
+        const deadlineAt = getDailyDeadlineIso(today, safeDeadlineTime);
+        const taskId = `linked-${nextInfo.id}`.slice(0, 128);
+        const taskTitle = `Finish ${nextInfo.title}`.slice(0, 160);
+
+        await setDoc(doc(db, 'rooms', room.id, 'tasks', taskId), {
+          title: taskTitle,
+          exam: sourcePaper.exam,
+          subject: sourcePaper.subject.trim().slice(0, 80) || 'Mixed Subjects',
+          proposedBy: user.uid,
+          acknowledgedBy: [...room.memberIds],
+          completedBy: {},
+          status: 'ACTIVE',
+          dateKey: today,
+          deadlineAt,
+          linkedTestId: nextInfo.id,
+          linkedTestTitle: nextInfo.title,
+          removalRequests: [],
+          createdAt: serverTimestamp(),
+        });
+
+        await pushRoomNotification(
+          room.id,
+          'TASK_PROPOSAL',
+          `${user.name.split(' ')[0]} re-added "${nextInfo.title}" for today (due ${safeDeadlineTime}).`,
+        );
+        pushToast(`Re-added as "${nextInfo.title}" in Squad Tasks (due ${safeDeadlineTime}).`, 'success');
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `rooms/${room.id}/tasks`);
+        return false;
+      } finally {
+        pendingTaskKeysRef.current.delete(lockKey);
+      }
+    },
+    [pushRoomNotification, pushToast, room, tasks, tests, user],
   );
 
   const createTestPaper = useCallback(
@@ -1694,6 +2039,9 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       updateUserProfile,
       proposeTask,
       isTestInTasks,
+      isMemberAttempted,
+      getAttemptedMemberIds,
+      readdTestAsTask,
       loadDoubtsForTest,
       acknowledgeTask,
       toggleTaskComplete,
@@ -1735,6 +2083,8 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       doubtsByKey,
       exitExam,
       firebaseUser,
+      getAttemptedMemberIds,
+      isMemberAttempted,
       isTestInTasks,
       joinRoomByCode,
       launchMistakeRetest,
@@ -1748,6 +2098,7 @@ export function AimbookProvider({ children }: { children: ReactNode }) {
       proposeTask,
       pushToast,
       questionBank,
+      readdTestAsTask,
       refreshCatalog,
       registerDevicePush,
       requestRemoveTask,

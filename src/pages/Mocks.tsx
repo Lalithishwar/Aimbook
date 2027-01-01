@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Lock,
@@ -30,6 +31,9 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
     resumePausedExam,
     proposeTask,
     isTestInTasks,
+    isMemberAttempted,
+    getAttemptedMemberIds,
+    readdTestAsTask,
     setSelectedCompareTestId,
     pushToast,
   } = useAimbook();
@@ -51,7 +55,7 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
 
   if (!user || !room) return null;
 
-  const doneCount = trackMocks.filter((m) => Boolean(attemptsByTest[m.id]?.[user.uid]?.submitted)).length;
+  const doneCount = trackMocks.filter((m) => isMemberAttempted(m.id, user.uid)).length;
   const meta = MOCK_TRACK_META[activeTrack];
   const buddies = room.memberIds.filter((id) => id !== user.uid);
   const firstNameOf = (uid: string) => room.members[uid]?.name?.split(' ')[0] || 'Member';
@@ -105,7 +109,7 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
           const active = activeTrack === track;
           const tMeta = MOCK_TRACK_META[track];
           const tDone = MOCK_CATALOG.filter(
-            (m) => m.track === track && Boolean(attemptsByTest[m.id]?.[user.uid]?.submitted),
+            (m) => m.track === track && isMemberAttempted(m.id, user.uid),
           ).length;
           return (
             <button
@@ -152,7 +156,12 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
         {filteredMocks.map((entry) => {
           const map = attemptsByTest[entry.id] || {};
           const mine = map[user.uid];
-          const submitted = Boolean(mine?.submitted);
+          const submitted = Boolean(mine?.submitted) || isMemberAttempted(entry.id, user.uid);
+          const attemptedIds = getAttemptedMemberIds(entry.id);
+          const inTasks = isTestInTasks(entry.id);
+          const someoneAttempted = attemptedIds.length > 0;
+          const otherAttempted = buddies.some((bUid) => attemptedIds.includes(bUid));
+          const showUnattemptedWarning = !submitted && (inTasks || otherAttempted);
           const paused = pausedAttempts[entry.id];
 
           return (
@@ -180,12 +189,18 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
                   {entry.questionCount} Qs · {entry.totalMarks} Marks · {formatTimer(entry.durationSeconds)} · +{entry.marking.correct}/{entry.marking.wrong}
                 </p>
 
+                {showUnattemptedWarning && (
+                  <p className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-700 pt-0.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    You haven&apos;t attempted this yet
+                  </p>
+                )}
+
                 {/* Live Mutual Status per Squad Member (Dynamic real names) */}
                 {buddies.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     {buddies.map((bUid) => {
-                      const bAttempt = map[bUid];
-                      const bDone = Boolean(bAttempt?.submitted);
+                      const bDone = isMemberAttempted(entry.id, bUid);
                       const bName = firstNameOf(bUid);
                       if (!bDone) {
                         return (
@@ -226,13 +241,15 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
                 <AddTaskButton
-                  added={isTestInTasks(entry.id)}
+                  added={inTasks}
+                  someoneAttempted={someoneAttempted}
                   onAdd={() =>
                     proposeTask(`Finish ${entry.title}`, entry.exam, entry.subject, {
                       id: entry.id,
                       title: entry.title,
                     })
                   }
+                  onReadd={() => readdTestAsTask(buildMockPaper(entry))}
                   onAlreadyAdded={() =>
                     pushToast(`"${entry.title}" is already in Tasks.`, 'info')
                   }
@@ -241,9 +258,11 @@ export function Mocks({ onNavigate, onBack }: MocksProps) {
                 <div className="flex items-center gap-2">
                   {submitted ? (
                     <>
-                      <span className="text-xs font-mono tabular-nums font-medium text-slate-800">
-                        {mine?.score} ({mine?.accuracy}%)
-                      </span>
+                      {mine?.submitted && (
+                        <span className="text-xs font-mono tabular-nums font-medium text-slate-800">
+                          {mine.score} ({mine.accuracy}%)
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

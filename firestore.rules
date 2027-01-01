@@ -77,7 +77,7 @@ service cloud.firestore {
 
     function isValidTask(data) {
       return data.keys().hasAll(['title', 'exam', 'subject', 'proposedBy', 'acknowledgedBy', 'completedBy', 'status', 'dateKey', 'createdAt']) &&
-        data.keys().hasOnly(['title', 'exam', 'subject', 'proposedBy', 'acknowledgedBy', 'completedBy', 'status', 'dateKey', 'deadlineAt', 'linkedTestId', 'linkedTestTitle', 'removalRequests', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'exam', 'subject', 'proposedBy', 'acknowledgedBy', 'completedBy', 'status', 'dateKey', 'deadlineAt', 'linkedTestId', 'linkedTestTitle', 'videoUrl', 'videoCaption', 'notes', 'removalRequests', 'createdAt']) &&
         data.title is string && data.title.size() > 0 && data.title.size() <= 160 &&
         data.exam in ['AFCAT', 'CDS', 'BOTH'] &&
         data.subject is string && data.subject.size() > 0 && data.subject.size() <= 80 &&
@@ -90,7 +90,33 @@ service cloud.firestore {
         (!('deadlineAt' in data) || (data.deadlineAt is string && data.deadlineAt.size() <= 40)) &&
         (!('linkedTestId' in data) || data.linkedTestId == null || isValidId(data.linkedTestId)) &&
         (!('linkedTestTitle' in data) || data.linkedTestTitle == null || (data.linkedTestTitle is string && data.linkedTestTitle.size() <= 160)) &&
+        (!('videoUrl' in data) || data.videoUrl == null || (data.videoUrl is string && data.videoUrl.size() <= 500 && (data.videoUrl == '' || data.videoUrl.matches('^https?://.*')))) &&
+        (!('videoCaption' in data) || data.videoCaption == null || (data.videoCaption is string && data.videoCaption.size() <= 300)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
         (!('removalRequests' in data) || (data.removalRequests is list && data.removalRequests.size() <= 50));
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['title', 'message', 'exam', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'message', 'exam', 'active', 'createdAt', 'updatedAt']) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() > 0 && data.message.size() <= 400 &&
+        data.exam in ['AFCAT', 'CDS', 'BOTH'] &&
+        data.active is bool &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+    }
+
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll(['appName', 'allowAiGeneration', 'dailyAiLimitPerRoom', 'defaultExamMode', 'maintenanceBanner']) &&
+        data.keys().hasOnly(['appName', 'allowAiGeneration', 'dailyAiLimitPerRoom', 'defaultExamMode', 'maintenanceBanner', 'appUpdate', 'updatedAt']) &&
+        data.appName is string && data.appName.size() > 0 && data.appName.size() <= 40 &&
+        data.allowAiGeneration is bool &&
+        data.dailyAiLimitPerRoom is number && data.dailyAiLimitPerRoom >= 1 && data.dailyAiLimitPerRoom <= 25 &&
+        data.defaultExamMode in ['AFCAT', 'CDS'] &&
+        data.maintenanceBanner is string && data.maintenanceBanner.size() <= 240 &&
+        (!('appUpdate' in data) || data.appUpdate is map) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
     }
 
     function isValidTest(data) {
@@ -290,6 +316,21 @@ service cloud.firestore {
     match /admins/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow write: if false;
+    }
+
+    // Global Admin Announcements (persisted permanently so hide/delete never resets on server restart)
+    match /announcements/{annId} {
+      allow get: if isValidId(annId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(annId) && isAdmin() && isValidAnnouncement(incoming());
+      allow delete: if isValidId(annId) && isAdmin();
+    }
+
+    // Global Platform Configuration (settings + Android APK update prompt)
+    match /platformConfig/{configId} {
+      allow get: if configId == 'global' && isSignedIn();
+      allow create, update: if configId == 'global' && isAdmin() && isValidPlatformConfig(incoming());
+      allow delete: if false;
     }
   }
 }

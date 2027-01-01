@@ -91,10 +91,9 @@ function loadStore(): ServerStore {
     if (fs.existsSync(STORE_PATH)) {
       const raw = JSON.parse(fs.readFileSync(STORE_PATH, 'utf8')) as Partial<ServerStore>;
       const fallback = defaultStore();
-      const tests =
-        Array.isArray(raw.tests) && raw.tests.length > 0
-          ? raw.tests.map((t) => ({ ...t, exam: normalizeExam(t.exam) }))
-          : fallback.tests;
+      const tests = Array.isArray(raw.tests)
+        ? raw.tests.map((t) => ({ ...t, exam: normalizeExam(t.exam) }))
+        : fallback.tests;
       const settings: PlatformSettings = raw.settings
         ? {
             ...fallback.settings,
@@ -114,16 +113,19 @@ function loadStore(): ServerStore {
         : fallback.settings;
       return {
         claimedAdmin: raw.claimedAdmin ?? DEFAULT_ADMIN_RECORD,
-        questions: Array.isArray(raw.questions) && raw.questions.length > 0 ? raw.questions : fallback.questions,
+        questions: Array.isArray(raw.questions) ? raw.questions : fallback.questions,
         tests,
-        announcements: Array.isArray(raw.announcements) ? raw.announcements : fallback.announcements,
+        announcements: Array.isArray(raw.announcements) ? raw.announcements : [],
         settings,
       };
     }
   } catch (err) {
     console.warn('Could not read existing store file; using defaults.', err);
   }
-  return defaultStore();
+  return {
+    ...defaultStore(),
+    announcements: [],
+  };
 }
 
 let store: ServerStore = loadStore();
@@ -208,7 +210,7 @@ function validateQuestionBody(body: Record<string, unknown>, existingId?: string
   if (!exam) return 'Exam must be AFCAT or CDS.';
   const subject = sanitizeString(body.subject, 80);
   const chapter = sanitizeString(body.chapter, 120);
-  const yearTag = sanitizeString(body.yearTag, 40) || `${exam}-2026`;
+  const yearTag = sanitizeString(body.yearTag, 40) || `${exam}-2025`;
   const qText = sanitizeString(body.qText, 2000);
   const explanation = sanitizeString(body.explanation, 2000);
   if (!subject || !chapter || !qText) return 'Subject, chapter, and question text are required.';
@@ -680,6 +682,9 @@ async function startServer() {
     }
     if (typeof req.body?.message === 'string' && req.body.message.trim()) {
       item.message = sanitizeString(req.body.message, 400);
+    }
+    if (req.body?.exam === 'AFCAT' || req.body?.exam === 'CDS' || req.body?.exam === 'BOTH') {
+      item.exam = req.body.exam;
     }
     saveStore();
     res.json(item);

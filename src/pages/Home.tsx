@@ -5,6 +5,8 @@ import {
   Bell,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Clock,
   Copy,
@@ -15,11 +17,13 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { AITestModal } from '../components/AITestModal';
 import { AvatarImage } from '../components/AvatarImage';
 import { ExamModeToggle } from '../components/ExamModeToggle';
+import { TaskVideoPreview } from '../components/TaskVideoPreview';
 import { useAimbook } from '../context/AimbookContext';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
 import type { NavTab, RoomTask, TaskExam, TestPaper } from '../types';
@@ -31,6 +35,7 @@ import {
   formatTimer,
   getDailyDeadlineIso,
   getLatestDayEndTime,
+  getSafeExternalUrl,
   getTodayDateKey,
   isTaskIncomplete,
   MAX_TASK_DEADLINE_TIME,
@@ -73,8 +78,13 @@ export function Home({ onNavigate }: HomeProps) {
   const [subject, setSubject] = useState(EXAM_CONFIGS[user?.examMode || 'AFCAT'].subjects[0]);
   const [linkedTestId, setLinkedTestId] = useState('');
   const [deadlineTime, setDeadlineTime] = useState(DEFAULT_TASK_DEADLINE_TIME);
+  const [taskKind, setTaskKind] = useState<'normal' | 'video'>('normal');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [videoCaption, setVideoCaption] = useState('');
+  const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [submittingTask, setSubmittingTask] = useState(false);
+  const [doneVisibleCount, setDoneVisibleCount] = useState(10);
   const submittingTaskRef = useRef(false);
 
   useEffect(() => {
@@ -91,13 +101,24 @@ export function Home({ onNavigate }: HomeProps) {
   const incompleteTasks = tasks.filter((t) => isTaskIncomplete(t, room.memberIds, nowMs));
   const incompleteIds = new Set(incompleteTasks.map((t) => t.id));
   const activeTasks = tasks.filter((t) => t.status !== 'DONE' && !incompleteIds.has(t.id));
-  const doneTasks = tasks.filter((t) => t.status === 'DONE');
+  const doneTasks = [...tasks.filter((t) => t.status === 'DONE')].sort((a, b) => {
+    const latestOf = (t: RoomTask) => {
+      const doneTimes = Object.values(t.completedBy || {}).filter(Boolean).sort();
+      return doneTimes[doneTimes.length - 1] || t.createdAt || '';
+    };
+    return latestOf(b).localeCompare(latestOf(a));
+  });
+  const visibleDoneTasks = doneTasks.slice(0, doneVisibleCount);
+  const remainingDoneCount = Math.max(0, doneTasks.length - visibleDoneTasks.length);
 
   const pausedList = Object.values(pausedAttempts);
 
   const isSoloRoom = room.memberIds.length <= 1;
   const todayKey = getTodayDateKey(new Date(nowMs));
   const dayEndTime = getLatestDayEndTime(tasks, todayKey);
+  const visibleAnnouncements = announcements.filter(
+    (a) => a.active && (a.exam === 'BOTH' || a.exam === user.examMode),
+  );
 
   const resolveLinkedPaper = (testId: string): TestPaper | null => {
     const inTests = tests.find((t) => t.id === testId);
@@ -160,12 +181,16 @@ export function Home({ onNavigate }: HomeProps) {
     pushToast(`Copied code ${room.inviteCode}`, 'success');
   };
 
-  const openAddTaskModal = () => {
+  const openAddTaskModal = (initialKind: 'normal' | 'video' = 'normal') => {
     setTaskExam(user.examMode);
     setSubject(EXAM_CONFIGS[user.examMode].subjects[0]);
     setTitle('');
     setLinkedTestId('');
     setDeadlineTime(DEFAULT_TASK_DEADLINE_TIME);
+    setTaskKind(initialKind);
+    setVideoUrl('');
+    setVideoCaption('');
+    setNotes('');
     setFormError(null);
     setShowAddTaskModal(true);
   };
@@ -175,6 +200,15 @@ export function Home({ onNavigate }: HomeProps) {
     if (submittingTaskRef.current || submittingTask) return;
     if (title.trim().length < 3) {
       setFormError('Write a short task name (at least 3 characters).');
+      return;
+    }
+    const trimmedVideoUrl = videoUrl.trim();
+    if (taskKind === 'video' && !trimmedVideoUrl) {
+      setFormError('Paste a YouTube or video link for this video task.');
+      return;
+    }
+    if (trimmedVideoUrl && !getSafeExternalUrl(trimmedVideoUrl)) {
+      setFormError('Enter a valid video link (e.g., https://youtu.be/...).');
       return;
     }
     const chosenDeadline = normalizeDeadlineTime(deadlineTime);
@@ -187,11 +221,19 @@ export function Home({ onNavigate }: HomeProps) {
     setSubmittingTask(true);
     setFormError(null);
     try {
-      const ok = await proposeTask(title, taskExam, subject, linkedTest, chosenDeadline);
+      const ok = await proposeTask(title, taskExam, subject, linkedTest, chosenDeadline, {
+        videoUrl: trimmedVideoUrl || null,
+        videoCaption: videoCaption.trim() || null,
+        notes: notes.trim() || null,
+      });
       if (ok) {
         setTitle('');
         setLinkedTestId('');
         setDeadlineTime(DEFAULT_TASK_DEADLINE_TIME);
+        setTaskKind('normal');
+        setVideoUrl('');
+        setVideoCaption('');
+        setNotes('');
         setFormError(null);
         setShowAddTaskModal(false);
       }
@@ -236,7 +278,7 @@ export function Home({ onNavigate }: HomeProps) {
           <ExamModeToggle value={user.examMode} onChange={(m) => void setExamMode(m)} />
           <button
             type="button"
-            onClick={openAddTaskModal}
+            onClick={() => openAddTaskModal('normal')}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
@@ -310,16 +352,23 @@ export function Home({ onNavigate }: HomeProps) {
         )}
       </section>
 
-      {/* Announcement Banner */}
-      {announcements.length > 0 && (
-        <div className="bg-blue-50/70 border border-blue-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div>
-            <p className="text-xs font-semibold text-blue-900">{announcements[0].title}</p>
-            <p className="text-sm text-blue-800/90 mt-0.5">{announcements[0].message}</p>
-          </div>
-          <span className="text-xs font-medium text-blue-700 whitespace-nowrap">
-            {announcements[0].exam === 'BOTH' ? 'AFCAT & CDS' : announcements[0].exam}
-          </span>
+      {/* Announcement Banners (filtered by exam mode; stays hidden forever when admin hides) */}
+      {visibleAnnouncements.length > 0 && (
+        <div className="space-y-2.5">
+          {visibleAnnouncements.map((ann) => (
+            <div
+              key={ann.id}
+              className="bg-blue-50/70 border border-blue-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+            >
+              <div>
+                <p className="text-xs font-semibold text-blue-900">{ann.title}</p>
+                <p className="text-sm text-blue-800/90 mt-0.5">{ann.message}</p>
+              </div>
+              <span className="text-xs font-medium text-blue-700 whitespace-nowrap">
+                {ann.exam === 'BOTH' ? 'AFCAT & CDS' : ann.exam}
+              </span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -340,7 +389,7 @@ export function Home({ onNavigate }: HomeProps) {
                 <p className="text-sm text-slate-600">No active tasks right now. Add a task for your Squad.</p>
                 <button
                   type="button"
-                  onClick={openAddTaskModal}
+                  onClick={() => openAddTaskModal('normal')}
                   className="mt-4 px-4 py-2 text-sm font-medium text-[#1D4ED8] border border-blue-200 rounded-lg hover:bg-blue-50 cursor-pointer"
                 >
                   Add First Task
@@ -435,6 +484,22 @@ export function Home({ onNavigate }: HomeProps) {
                         )}
                       </div>
 
+                      {(task.videoUrl || task.notes) && (
+                        <div className="pl-8 space-y-2">
+                          {task.videoUrl && (
+                            <TaskVideoPreview
+                              videoUrl={task.videoUrl}
+                              videoCaption={task.videoCaption}
+                            />
+                          )}
+                          {task.notes && (
+                            <p className="text-xs text-slate-600 whitespace-pre-wrap leading-relaxed bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                              {task.notes}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       <div className="pl-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
                         {room.memberIds.map((mId) => {
                           const finished = Boolean(task.completedBy[mId]);
@@ -506,9 +571,35 @@ export function Home({ onNavigate }: HomeProps) {
                             {requests.length}/{room.memberIds.length} agreed to remove · Waiting for {waitingToRemove.join(', ')}
                           </p>
                         )}
+                        {(task.videoUrl || task.notes) && (
+                          <div className="mt-2.5 space-y-2">
+                            {task.videoUrl && (
+                              <TaskVideoPreview
+                                videoUrl={task.videoUrl}
+                                videoCaption={task.videoCaption}
+                                compact
+                              />
+                            )}
+                            {task.notes && (
+                              <p className="text-xs text-slate-600 whitespace-pre-wrap leading-relaxed">
+                                {task.notes}
+                              </p>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {task.linkedTestId && !task.completedBy[user.uid] && (
+                          <button
+                            type="button"
+                            onClick={() => handleLaunchLinkedTask(task)}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                          >
+                            <Play className="w-3 h-3" aria-hidden="true" />
+                            {pausedAttempts[task.linkedTestId] ? 'Resume' : 'Start Test'}
+                          </button>
+                        )}
                         {task.linkedTestId && (
                           <button
                             type="button"
@@ -540,36 +631,85 @@ export function Home({ onNavigate }: HomeProps) {
             </section>
           )}
 
-          {/* Done Together / Completed */}
+          {/* Done Together / Completed (paginated 10 at a time) */}
           {doneTasks.length > 0 && (
             <section aria-labelledby="done-heading">
-              <h2 id="done-heading" className="text-sm font-semibold text-slate-700 mb-2">
-                {isSoloRoom ? `Completed (${doneTasks.length})` : `Done Together (${doneTasks.length})`}
-              </h2>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 id="done-heading" className="text-sm font-semibold text-slate-700">
+                  {isSoloRoom ? `Completed (${doneTasks.length})` : `Done Together (${doneTasks.length})`}
+                </h2>
+                {doneTasks.length > 10 && (
+                  <span className="text-xs text-slate-500 font-mono tabular-nums">
+                    Showing {visibleDoneTasks.length} of {doneTasks.length}
+                  </span>
+                )}
+              </div>
               <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-                {doneTasks.map((task) => (
-                  <div key={task.id} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
-                      <div className="min-w-0">
-                        <p className="text-sm text-slate-800 font-medium">{task.title}</p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {formatTaskDate(task.dateKey)} · {task.exam} · {task.subject}
-                        </p>
+                {visibleDoneTasks.map((task) => (
+                  <div key={task.id} className="px-5 py-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                        <div className="min-w-0">
+                          <p className="text-sm text-slate-800 font-medium">{task.title}</p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {formatTaskDate(task.dateKey)} · {task.exam} · {task.subject}
+                          </p>
+                        </div>
                       </div>
+                      {task.linkedTestId && (
+                        <button
+                          type="button"
+                          onClick={() => openTaskResults(task.linkedTestId!)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          View Results
+                          <ArrowUpRight className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
-                    {task.linkedTestId && (
-                      <button
-                        type="button"
-                        onClick={() => openTaskResults(task.linkedTestId!)}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        View Results
-                        <ArrowUpRight className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
-                      </button>
+                    {(task.videoUrl || task.notes) && (
+                      <div className="pl-6 space-y-2">
+                        {task.videoUrl && (
+                          <TaskVideoPreview
+                            videoUrl={task.videoUrl}
+                            videoCaption={task.videoCaption}
+                            compact
+                          />
+                        )}
+                        {task.notes && (
+                          <p className="text-xs text-slate-600 whitespace-pre-wrap leading-relaxed">
+                            {task.notes}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
                 ))}
+                {(remainingDoneCount > 0 || doneVisibleCount > 10) && (
+                  <div className="px-5 py-3 flex flex-wrap items-center justify-center gap-3 bg-slate-50/50 rounded-b-xl">
+                    {remainingDoneCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDoneVisibleCount((c) => c + 10)}
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                        Show {Math.min(10, remainingDoneCount)} more ({remainingDoneCount} remaining)
+                      </button>
+                    )}
+                    {doneVisibleCount > 10 && (
+                      <button
+                        type="button"
+                        onClick={() => setDoneVisibleCount(10)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        Show less
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -670,7 +810,7 @@ export function Home({ onNavigate }: HomeProps) {
           aria-labelledby="add-task-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
         >
-          <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-6 animate-fade-in">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-xl p-6 animate-fade-in">
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100">
               <div>
                 <h3 id="add-task-title" className="text-base font-semibold text-slate-900">
@@ -690,6 +830,32 @@ export function Home({ onNavigate }: HomeProps) {
               </button>
             </div>
             <form onSubmit={handleAddTask} className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setTaskKind('normal')}
+                  className={`py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    taskKind === 'normal'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Task / Test
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTaskKind('video')}
+                  className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    taskKind === 'video'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Video className="w-3.5 h-3.5 text-rose-600" aria-hidden="true" />
+                  Watch a Video
+                </button>
+              </div>
+
               <div>
                 <label htmlFor="task-title" className="block text-xs font-medium text-slate-700 mb-1.5">
                   Task name
@@ -699,7 +865,11 @@ export function Home({ onNavigate }: HomeProps) {
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g., Maths: Trigonometry — 25 Qs"
+                  placeholder={
+                    taskKind === 'video'
+                      ? 'e.g., Watch Trigonometry Revision Class'
+                      : 'e.g., Maths: Trigonometry — 25 Qs'
+                  }
                   className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
                 />
               </div>
@@ -845,6 +1015,76 @@ export function Home({ onNavigate }: HomeProps) {
                 {linkedTestId && (
                   <p className="text-[11px] text-slate-500 mt-1">
                     This task unlocks Done automatically only after attending &amp; submitting the test.
+                  </p>
+                )}
+              </div>
+
+              {/* Video Link + Caption + Notes */}
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <div>
+                  <label htmlFor="task-video-url" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Video link {taskKind === 'video' ? <span className="text-rose-600">*</span> : <span className="text-slate-400 font-normal">(optional · YouTube or any https link)</span>}
+                  </label>
+                  <input
+                    id="task-video-url"
+                    type="text"
+                    inputMode="url"
+                    value={videoUrl}
+                    onChange={(e) => setVideoUrl(e.target.value)}
+                    placeholder="https://youtu.be/... or https://youtube.com/watch?v=..."
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/25 focus:border-[#1D4ED8]"
+                  />
+                </div>
+
+                {videoUrl.trim() && (
+                  <>
+                    <div>
+                      <label htmlFor="task-video-caption" className="block text-xs font-medium text-slate-700 mb-1.5">
+                        Video note / timestamp <span className="text-slate-400 font-normal">(optional)</span>
+                      </label>
+                      <input
+                        id="task-video-caption"
+                        type="text"
+                        maxLength={300}
+                        value={videoCaption}
+                        onChange={(e) => setVideoCaption(e.target.value)}
+                        placeholder="e.g., Watch whole video or Watch till 04:30"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                      />
+                    </div>
+
+                    {getSafeExternalUrl(videoUrl) ? (
+                      <TaskVideoPreview
+                        videoUrl={videoUrl}
+                        videoCaption={videoCaption}
+                        compact
+                      />
+                    ) : (
+                      <p className="text-[11px] text-rose-600">
+                        Paste a valid http:// or https:// video link to show its thumbnail preview.
+                      </p>
+                    )}
+                  </>
+                )}
+
+                <div>
+                  <label htmlFor="task-notes" className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Extra notes <span className="text-slate-400 font-normal">(optional)</span>
+                  </label>
+                  <textarea
+                    id="task-notes"
+                    rows={2}
+                    maxLength={600}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="e.g., Make short formula notes while watching and solve 5 Qs after."
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                {taskKind === 'video' && (
+                  <p className="text-[11px] text-slate-500">
+                    Opening the video will not auto-complete the task. Tick it manually when finished.
                   </p>
                 )}
               </div>

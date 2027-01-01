@@ -476,3 +476,152 @@ export function getTodayDateKey(date: Date = new Date()): string {
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
+
+/** Strips trailing " (Reattempt #N)" suffix so repeated copies stay clean (e.g., #2 -> #3). */
+export function stripReattemptSuffix(title: string): string {
+  return title.trim().replace(/\s*\(Reattempt\s*#\d+\)\s*$/i, '').trim();
+}
+
+/** Parses the quoted test/task title from a COMPLETION notification message. */
+export function parseCompletionTestTitle(message: string): string | null {
+  if (!message || typeof message !== 'string') return null;
+  const match = /\bfinished\s+"([^"]+)"/i.exec(message);
+  return match ? match[1].trim() : null;
+}
+
+/** Computes the next clean Firestore-safe ID and "(Reattempt #N)" title for a re-added test copy. */
+export function getNextReattemptInfo(
+  baseId: string,
+  baseTitle: string,
+  existingTests: Array<{ id: string; title: string }>,
+  existingTasks: RoomTask[],
+): { id: string; title: string; attemptNumber: number } {
+  const cleanTitle = (stripReattemptSuffix(baseTitle) || 'Squad Test').slice(0, 140);
+  const rawRoot = baseId
+    .trim()
+    .replace(/-re-\d+$/i, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '-');
+  const safeRoot = (rawRoot || 'test').slice(0, 110);
+
+  let maxNum = 1;
+  const escapedRoot = safeRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const idPattern = new RegExp(`^${escapedRoot}-re-(\\d+)$`, 'i');
+  const cleanTitleLower = cleanTitle.toLowerCase();
+
+  const inspectItem = (id?: string | null, title?: string | null) => {
+    if (id) {
+      const m = idPattern.exec(id);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    if (title) {
+      const trimmed = title.trim();
+      const baseMatch = stripReattemptSuffix(trimmed).toLowerCase();
+      if (baseMatch === cleanTitleLower) {
+        const numMatch = /\(Reattempt\s*#(\d+)\)\s*$/i.exec(trimmed);
+        if (numMatch) {
+          const n = Number(numMatch[1]);
+          if (Number.isFinite(n) && n > maxNum) maxNum = n;
+        }
+      }
+    }
+  };
+
+  for (const t of existingTests) {
+    inspectItem(t.id, t.title);
+  }
+  for (const task of existingTasks) {
+    inspectItem(task.linkedTestId, task.linkedTestTitle);
+  }
+
+  const attemptNumber = maxNum + 1;
+  const id = `${safeRoot}-re-${attemptNumber}`;
+  const suffix = ` (Reattempt #${attemptNumber})`;
+  const title = `${cleanTitle.slice(0, 160 - suffix.length)}${suffix}`;
+  return { id, title, attemptNumber };
+}
+
+/** Validates an external URL and permits only http: or https: schemes. */
+export function getSafeExternalUrl(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts an 11-character YouTube video ID from watch, youtu.be, shorts, embed, or live URLs. */
+export function extractYouTubeVideoId(raw?: string | null): string | null {
+  const safe = getSafeExternalUrl(raw);
+  if (!safe) return null;
+  try {
+    const url = new URL(safe);
+    const host = url.hostname.replace(/^(www\.|m\.|music\.)/i, '').toLowerCase();
+    const idRegex = /^[a-zA-Z0-9_-]{11}$/;
+
+    if (host === 'youtu.be') {
+      const seg = url.pathname.split('/').filter(Boolean)[0] || '';
+      return idRegex.test(seg) ? seg : null;
+    }
+
+    if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      const vParam = url.searchParams.get('v');
+      if (vParam && idRegex.test(vParam)) return vParam;
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(parts[0].toLowerCase())) {
+        return idRegex.test(parts[1]) ? parts[1] : null;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Returns a reliable YouTube thumbnail URL for YouTube links, or null for other hosts. */
+export function getYouTubeThumbnailUrl(raw?: string | null): string | null {
+  const id = extractYouTubeVideoId(raw);
+  return id ? `https://img.youtube.com/vi/${id}/hqdefault.jpg` : null;
+}
+
+/** Returns a clean user-facing host label for a video link. */
+export function getVideoHostLabel(raw?: string | null): string {
+  const safe = getSafeExternalUrl(raw);
+  if (!safe) return 'Video';
+  if (extractYouTubeVideoId(safe)) return 'YouTube';
+  try {
+    const host = new URL(safe).hostname.replace(/^www\./i, '');
+    return host || 'Video';
+  } catch {
+    return 'Video';
+  }
+}
+
+/** Returns a friendly label for a test's origin inside Daily Tests. */
+export function getTestSourceLabel(source: string): string {
+  switch (source) {
+    case 'FULL_MOCK':
+      return 'Full Mock';
+    case 'PYQ':
+      return 'PYQ / Topic';
+    case 'CHAPTER_DRILL':
+      return 'Practice';
+    case 'DAILY_AI':
+      return 'AI Test';
+    case 'ADMIN':
+      return 'Admin';
+    default:
+      return 'Test';
+  }
+}
+
+

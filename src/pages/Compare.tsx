@@ -98,6 +98,9 @@ export function Compare({ onBack }: CompareProps) {
     startExam,
     proposeTask,
     isTestInTasks,
+    isMemberAttempted,
+    getAttemptedMemberIds,
+    readdTestAsTask,
     pushToast,
   } = useAimbook();
 
@@ -235,9 +238,11 @@ export function Compare({ onBack }: CompareProps) {
   const myAttempt = testAttempts[user.uid];
 
   // Gather ALL room members (including self + every buddy who submitted or is still pending)
+  const attemptedMemberIds = getAttemptedMemberIds(selectedTest.id);
   const memberIdsSet = new Set<string>([
     ...room.memberIds,
     ...Object.keys(testAttempts),
+    ...attemptedMemberIds,
   ]);
   const allMemberIds = Array.from(memberIdsSet);
   const buddyIds = allMemberIds.filter((id) => id !== user.uid);
@@ -250,6 +255,10 @@ export function Compare({ onBack }: CompareProps) {
     if (room.members[uid]?.name) return room.members[uid].name;
     return room.memberIds.includes(uid) ? 'Squad Member' : 'Former Member';
   };
+
+  const attemptedBuddyFirstNames = buddyIds
+    .filter((id) => isMemberAttempted(selectedTest.id, id))
+    .map((id) => firstNameOf(memberName(id)));
 
   const submittedBuddies = buddyIds
     .filter((id) => Boolean(testAttempts[id]?.submitted))
@@ -404,7 +413,7 @@ export function Compare({ onBack }: CompareProps) {
               </span>
             )}
             <span className="text-xs font-mono tabular-nums text-slate-500">
-              {rankedSubmitted.length} of {allMemberIds.length} attempted
+              {attemptedMemberIds.length} of {allMemberIds.length} attempted
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
@@ -441,12 +450,14 @@ export function Compare({ onBack }: CompareProps) {
           </div>
           <AddTaskButton
             added={isTestInTasks(selectedTest.id)}
+            someoneAttempted={attemptedMemberIds.length > 0}
             onAdd={() =>
               proposeTask(`Finish ${selectedTest.title}`, selectedTest.exam, selectedTest.subject, {
                 id: selectedTest.id,
                 title: selectedTest.title,
               })
             }
+            onReadd={() => readdTestAsTask(selectedTest)}
             onAlreadyAdded={() =>
               pushToast(`"${selectedTest.title}" is already in Tasks.`, 'info')
             }
@@ -473,9 +484,12 @@ export function Compare({ onBack }: CompareProps) {
           <p className="mt-2 text-sm text-slate-600">
             {isSoloRoom
               ? 'Submit your attempt to see your score, accuracy, and question review.'
-              : submittedBuddies.length > 0
-                ? `${formatNameList(submittedBuddies.map((b) => b.firstName))} ${submittedBuddies.length === 1 ? 'has' : 'have'} already finished. Submit your own attempt to see everyone's scores and analytics.`
+              : attemptedBuddyFirstNames.length > 0
+                ? `${formatNameList(attemptedBuddyFirstNames)} ${attemptedBuddyFirstNames.length === 1 ? 'has' : 'have'} already finished. Submit your own attempt to see everyone's scores and analytics.`
                 : 'Your Squad’s scores stay hidden until you submit.'}
+          </p>
+          <p className="mt-2 text-xs font-medium text-rose-700">
+            You haven&apos;t attempted this yet.
           </p>
           <button
             type="button"

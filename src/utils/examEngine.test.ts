@@ -8,19 +8,27 @@ import {
   evaluateInstantTaskStatus,
   evaluateTaskStatus,
   extractDeadlineTimeLabel,
+  extractYouTubeVideoId,
   findDuplicateTask,
   formatCountdown,
   formatTimer,
   getDailyDeadlineIso,
   getLatestDayEndTime,
   getMarkingForTest,
+  getNextReattemptInfo,
   getPaletteState,
+  getSafeExternalUrl,
+  getTestSourceLabel,
   getTodayDateKey,
+  getVideoHostLabel,
+  getYouTubeThumbnailUrl,
   isTaskIncomplete,
   isTestLinkedInTasks,
   normalizeDeadlineTime,
   normalizeExamMode,
+  parseCompletionTestTitle,
   scoreAttempt,
+  stripReattemptSuffix,
   validateHardExitPhrase,
 } from './examEngine';
 import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
@@ -480,4 +488,92 @@ test('custom task deadline defaults to 22:30, caps at 23:30, and latest task set
   );
 });
 
+test('reattempt copy naming, Firestore-safe IDs, and completion notification parsing work cleanly', () => {
+  assert.equal(stripReattemptSuffix('AFCAT Maths PYQ'), 'AFCAT Maths PYQ');
+  assert.equal(stripReattemptSuffix('AFCAT Maths PYQ (Reattempt #2)'), 'AFCAT Maths PYQ');
+  assert.equal(stripReattemptSuffix('AFCAT Maths PYQ  (reattempt #12) '), 'AFCAT Maths PYQ');
 
+  const firstCopy = getNextReattemptInfo(
+    'topic-afcat-maths-time-work-1',
+    'AFCAT Maths: Time & Work — Set 1',
+    [{ id: 'topic-afcat-maths-time-work-1', title: 'AFCAT Maths: Time & Work — Set 1' }],
+    [],
+  );
+  assert.equal(firstCopy.id, 'topic-afcat-maths-time-work-1-re-2');
+  assert.equal(firstCopy.title, 'AFCAT Maths: Time & Work — Set 1 (Reattempt #2)');
+  assert.equal(firstCopy.attemptNumber, 2);
+  assert.match(firstCopy.id, /^[a-zA-Z0-9_-]{1,128}$/);
+
+  const secondCopy = getNextReattemptInfo(
+    firstCopy.id,
+    firstCopy.title,
+    [
+      { id: 'topic-afcat-maths-time-work-1', title: 'AFCAT Maths: Time & Work — Set 1' },
+      { id: firstCopy.id, title: firstCopy.title },
+    ],
+    [],
+  );
+  assert.equal(secondCopy.id, 'topic-afcat-maths-time-work-1-re-3');
+  assert.equal(secondCopy.title, 'AFCAT Maths: Time & Work — Set 1 (Reattempt #3)');
+  assert.equal(secondCopy.attemptNumber, 3);
+
+  // Very long IDs stay within Firestore's 128-char isValidId limit
+  const longId = `test-${'a'.repeat(180)}`;
+  const longCopy = getNextReattemptInfo(longId, `Long ${'Title '.repeat(40)}`, [], []);
+  assert.ok(longCopy.id.length <= 128);
+  assert.ok(longCopy.title.length <= 160);
+  assert.match(longCopy.id, /^[a-zA-Z0-9_-]+$/);
+  assert.ok(longCopy.title.endsWith('(Reattempt #2)'));
+
+  // Parsing completion notification messages
+  assert.equal(
+    parseCompletionTestTitle('Arjun finished "AFCAT Maths: Time & Work — Set 1".'),
+    'AFCAT Maths: Time & Work — Set 1',
+  );
+  assert.equal(
+    parseCompletionTestTitle('Amit finished "AFCAT Mock 1 (Reattempt #2)".'),
+    'AFCAT Mock 1 (Reattempt #2)',
+  );
+  assert.equal(parseCompletionTestTitle('Lalit added "Maths Revision" for today.'), null);
+});
+
+test('video URL validation, YouTube thumbnail extraction, host label, and test source labels', () => {
+  // Valid external URLs & bare domains
+  assert.equal(getSafeExternalUrl('https://youtu.be/dQw4w9WgXcQ'), 'https://youtu.be/dQw4w9WgXcQ');
+  assert.equal(getSafeExternalUrl('http://example.com/lecture'), 'http://example.com/lecture');
+  assert.equal(getSafeExternalUrl('youtu.be/dQw4w9WgXcQ'), 'https://youtu.be/dQw4w9WgXcQ');
+
+  // Rejected unsafe or malformed URLs
+  assert.equal(getSafeExternalUrl(''), null);
+  assert.equal(getSafeExternalUrl('   '), null);
+  assert.equal(getSafeExternalUrl('javascript:alert(1)'), null);
+  assert.equal(getSafeExternalUrl('data:text/html,<script>alert(1)</script>'), null);
+  assert.equal(getSafeExternalUrl('not-a-domain'), null);
+  assert.equal(getSafeExternalUrl(`https://example.com/${'a'.repeat(500)}`), null);
+
+  // YouTube video ID & thumbnail across URL variants
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90s'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?si=abc123'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://m.youtube.com/shorts/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/embed/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/live/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+  assert.equal(extractYouTubeVideoId('https://vimeo.com/123456789'), null);
+
+  assert.equal(
+    getYouTubeThumbnailUrl('https://youtu.be/dQw4w9WgXcQ'),
+    'https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+  );
+  assert.equal(getYouTubeThumbnailUrl('https://vimeo.com/123456789'), null);
+
+  // Host labels
+  assert.equal(getVideoHostLabel('https://youtu.be/dQw4w9WgXcQ'), 'YouTube');
+  assert.equal(getVideoHostLabel('https://vimeo.com/123456789'), 'vimeo.com');
+  assert.equal(getVideoHostLabel(''), 'Video');
+
+  // Test source labels
+  assert.equal(getTestSourceLabel('FULL_MOCK'), 'Full Mock');
+  assert.equal(getTestSourceLabel('PYQ'), 'PYQ / Topic');
+  assert.equal(getTestSourceLabel('CHAPTER_DRILL'), 'Practice');
+  assert.equal(getTestSourceLabel('DAILY_AI'), 'AI Test');
+  assert.equal(getTestSourceLabel('ADMIN'), 'Admin');
+});

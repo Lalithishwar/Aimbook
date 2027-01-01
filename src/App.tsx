@@ -82,7 +82,7 @@ function NotificationPermissionBanner() {
     if (res.permission === 'granted') {
       pushToast(
         res.mode === 'native' && !res.nativeReady
-          ? 'Alerts allowed. Rebuild APK with GOOGLE_SERVICES_JSON for closed-app push.'
+          ? 'Alerts allowed on this device.'
           : 'Notifications enabled! You will get alerts when reminded.',
         'success',
       );

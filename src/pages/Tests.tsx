@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Clock,
@@ -12,12 +13,13 @@ import { AddTaskButton } from '../components/AddTaskButton';
 import { AITestModal, type AITestPrefill } from '../components/AITestModal';
 import { ExamModeToggle } from '../components/ExamModeToggle';
 import { useAimbook } from '../context/AimbookContext';
-import { buildTopicPaper, TOPIC_PAPERS } from '../data/mockCatalog';
-import type { NavTab, TestPaper, TopicPaperEntry } from '../types';
+import { buildMockPaper, buildTopicPaper, MOCK_CATALOG, TOPIC_PAPERS } from '../data/mockCatalog';
+import type { NavTab, RoomTask, TestPaper, TopicPaperEntry } from '../types';
 import {
   calculateAutoDurationSeconds,
   EXAM_CONFIGS,
   formatTimer,
+  getTestSourceLabel,
 } from '../utils/examEngine';
 
 interface TestsProps {
@@ -26,11 +28,41 @@ interface TestsProps {
 }
 
 type TestsSubTab = 'daily' | 'topics' | 'practice';
+type DailyFilter = 'ALL' | 'PENDING' | 'ATTEMPTED' | 'TASKS';
+
+function formatShortDate(isoOrKey?: string | null): string | null {
+  if (!isoOrKey) return null;
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoOrKey);
+  if (dateOnly) {
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]));
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+  const d = new Date(isoOrKey);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function formatDateWithTime(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const datePart = d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  const timePart = d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  return `${datePart}, ${timePart}`;
+}
+
+function toTimestamp(val?: string | null): number {
+  if (!val) return 0;
+  const t = new Date(val).getTime();
+  return Number.isNaN(t) ? 0 : t;
+}
 
 export function Tests({ onNavigate, onBack }: TestsProps) {
   const {
     user,
     room,
+    tasks,
     tests,
     questionBank,
     attemptsByTest,
@@ -43,11 +75,15 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
     resumePausedExam,
     proposeTask,
     isTestInTasks,
+    isMemberAttempted,
+    getAttemptedMemberIds,
+    readdTestAsTask,
     setSelectedCompareTestId,
     pushToast,
   } = useAimbook();
 
   const [subTab, setSubTab] = useState<TestsSubTab>('daily');
+  const [dailyFilter, setDailyFilter] = useState<DailyFilter>('ALL');
   const [topicSubjectFilter, setTopicSubjectFilter] = useState<string>('ALL');
   const [drillSubject, setDrillSubject] = useState('All');
   const [drillChapter, setDrillChapter] = useState('All');
@@ -93,6 +129,98 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
     return Array.from(map.values());
   }, [examTopicPapers, topicSubjectFilter]);
 
+  // Unified Daily Tests: includes every room test, admin/AI/drill/reattempt test,
+  // every test linked as a Task, AND every test attempted by anyone (Mocks, Topic Papers, Practice).
+  const dailyTestRows = useMemo(() => {
+    const paperMap = new Map<string, TestPaper>();
+    const registerById = (id: string): TestPaper | null => {
+      if (paperMap.has(id)) return paperMap.get(id)!;
+      const inTests = tests.find((t) => t.id === id);
+      if (inTests) {
+        paperMap.set(id, inTests);
+        return inTests;
+      }
+      const inMocks = MOCK_CATALOG.find((m) => m.id === id);
+      if (inMocks) {
+        const built = buildMockPaper(inMocks);
+        paperMap.set(id, built);
+        return built;
+      }
+      const inTopics = TOPIC_PAPERS.find((p) => p.id === id);
+      if (inTopics) {
+        const built = buildTopicPaper(inTopics);
+        paperMap.set(id, built);
+        return built;
+      }
+      return null;
+    };
+
+    for (const t of tests) paperMap.set(t.id, t);
+
+    const taskByTestId = new Map<string, RoomTask>();
+    for (const task of tasks) {
+      if (!task.linkedTestId) continue;
+      registerById(task.linkedTestId);
+      const prev = taskByTestId.get(task.linkedTestId);
+      if (!prev || toTimestamp(task.createdAt) > toTimestamp(prev.createdAt)) {
+        taskByTestId.set(task.linkedTestId, task);
+      }
+    }
+
+    for (const testId of Object.keys(attemptsByTest)) {
+      registerById(testId);
+    }
+
+    const myUid = user?.uid || '';
+    const rows = Array.from(paperMap.values()).map((paper) => {
+      const linkedTask = taskByTestId.get(paper.id) || null;
+      const attMap = attemptsByTest[paper.id] || {};
+      const myAttempt = myUid ? attMap[myUid] : undefined;
+      const submitted = Boolean(myAttempt?.submitted) || (myUid ? isMemberAttempted(paper.id, myUid) : false);
+      const attemptedIds = getAttemptedMemberIds(paper.id);
+      const someoneAttempted = attemptedIds.length > 0;
+      const myAttemptedAtIso = myAttempt?.submitted ? myAttempt.submittedAt || null : null;
+      const latestAttemptTs = Object.values(attMap).reduce((max, att) => {
+        if (!att?.submitted || !att.submittedAt) return max;
+        return Math.max(max, toTimestamp(att.submittedAt));
+      }, 0);
+      const taskDateTs = linkedTask ? toTimestamp(linkedTask.createdAt) : 0;
+      const paperCreatedTs = toTimestamp(paper.createdAt);
+      const sortTs = Math.max(
+        toTimestamp(myAttemptedAtIso),
+        latestAttemptTs,
+        taskDateTs,
+        paperCreatedTs,
+      );
+
+      return {
+        paper,
+        sourceLabel: getTestSourceLabel(paper.source),
+        linkedTask,
+        isTask: Boolean(linkedTask),
+        myAttempt,
+        submitted,
+        someoneAttempted,
+        myAttemptedAtIso,
+        latestAttemptAtIso: latestAttemptTs > 0 ? new Date(latestAttemptTs).toISOString() : null,
+        dateDisplay: linkedTask
+          ? formatShortDate(linkedTask.dateKey || linkedTask.createdAt)
+          : formatShortDate(paper.createdAt),
+        sortTs,
+      };
+    });
+
+    rows.sort((a, b) => b.sortTs - a.sortTs);
+    return rows;
+  }, [attemptsByTest, getAttemptedMemberIds, isMemberAttempted, tasks, tests, user?.uid]);
+
+  const filteredDailyRows = useMemo(() => {
+    if (dailyFilter === 'PENDING') return dailyTestRows.filter((r) => !r.submitted);
+    if (dailyFilter === 'ATTEMPTED') return dailyTestRows.filter((r) => r.submitted);
+    if (dailyFilter === 'TASKS') return dailyTestRows.filter((r) => r.isTask);
+    return dailyTestRows;
+  }, [dailyFilter, dailyTestRows]);
+
   if (!user || !room) return null;
 
   const buddies = room.memberIds.filter((id) => id !== user.uid);
@@ -125,43 +253,57 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
   };
 
   const renderMemberBadges = (paperId: string, paperTitle: string, iSubmitted: boolean) => {
-    if (buddies.length === 0) return null;
-    const map = attemptsByTest[paperId] || {};
+    const attemptedIds = getAttemptedMemberIds(paperId);
+    const inTasks = isTestInTasks(paperId);
+    const otherAttempted = buddies.some((bUid) => attemptedIds.includes(bUid));
+    const showUnattemptedWarning = !iSubmitted && (inTasks || otherAttempted);
+
+    if (buddies.length === 0 && !showUnattemptedWarning) return null;
     return (
-      <div className="flex flex-wrap gap-2 mt-2">
-        {buddies.map((bUid) => {
-          const bDone = Boolean(map[bUid]?.submitted);
-          const bName = firstNameOf(bUid);
-          if (!bDone) {
-            return (
-              <span key={bUid} className="text-[11px] text-slate-500">
-                {bName}: Pending
-              </span>
-            );
-          }
-          return (
-            <button
-              key={bUid}
-              type="button"
-              onClick={() => {
-                if (iSubmitted) {
-                  setSelectedCompareTestId(paperId);
-                  onNavigate('compare');
-                } else {
-                  pushToast(`Complete ${paperTitle} first to see ${bName}'s score.`, 'warning');
-                }
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium cursor-pointer ${
-                iSubmitted
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
-              }`}
-            >
-              {!iSubmitted && <Lock className="w-3 h-3" aria-hidden="true" />}
-              {bName} attempted
-            </button>
-          );
-        })}
+      <div className="space-y-1.5 mt-2">
+        {showUnattemptedWarning && (
+          <p className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-700">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            You haven&apos;t attempted this yet
+          </p>
+        )}
+        {buddies.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {buddies.map((bUid) => {
+              const bDone = isMemberAttempted(paperId, bUid);
+              const bName = firstNameOf(bUid);
+              if (!bDone) {
+                return (
+                  <span key={bUid} className="text-[11px] text-slate-500">
+                    {bName}: Pending
+                  </span>
+                );
+              }
+              return (
+                <button
+                  key={bUid}
+                  type="button"
+                  onClick={() => {
+                    if (iSubmitted) {
+                      setSelectedCompareTestId(paperId);
+                      onNavigate('compare');
+                    } else {
+                      pushToast(`Complete ${paperTitle} first to see ${bName}'s score.`, 'warning');
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    iSubmitted
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                >
+                  {!iSubmitted && <Lock className="w-3 h-3" aria-hidden="true" />}
+                  {bName} attempted
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -226,7 +368,7 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
       >
         {(
           [
-            ['daily', `Daily Tests (${tests.length})`],
+            ['daily', `Daily Tests (${dailyTestRows.length})`],
             ['topics', `Topic Papers (${examTopicPapers.length})`],
             ['practice', 'Practice'],
           ] as const
@@ -250,109 +392,173 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
 
       {/* TAB 1: Daily Tests */}
       {subTab === 'daily' && (
-        <section aria-label="Daily and shared tests" className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-          {tests.length === 0 ? (
-            <div className="p-10 text-center space-y-3">
-              <p className="text-sm text-slate-600">No tests yet. Create one from PYQs using AI.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setAiPrefill(null);
-                  setShowAIModal(true);
-                }}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer"
-              >
-                Create AI Test
-              </button>
-            </div>
-          ) : (
-            tests.map((paper: TestPaper) => {
-              const mine = attemptsByTest[paper.id]?.[user.uid];
-              const submitted = Boolean(mine?.submitted);
-              const paused = pausedAttempts[paper.id];
-
-              return (
-                <div
-                  key={paper.id}
-                  className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 hover:bg-slate-50/60 transition-colors"
+        <section aria-label="Daily and shared tests" className="space-y-3">
+          {dailyTestRows.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  ['ALL', `All (${dailyTestRows.length})`],
+                  ['PENDING', `Pending for me (${dailyTestRows.filter((r) => !r.submitted).length})`],
+                  ['ATTEMPTED', `Attempted (${dailyTestRows.filter((r) => r.submitted).length})`],
+                  ['TASKS', `Tasks (${dailyTestRows.filter((r) => r.isTask).length})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setDailyFilter(id)}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                    dailyFilter === id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-sm font-semibold text-slate-900">{paper.title}</p>
-                      {submitted && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          Done
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+            {filteredDailyRows.length === 0 ? (
+              <div className="p-10 text-center space-y-3">
+                <p className="text-sm text-slate-600">
+                  {dailyTestRows.length === 0
+                    ? 'No tests yet. Create one from PYQs using AI or attempt any Mock / Topic Paper.'
+                    : 'No tests match this filter.'}
+                </p>
+                {dailyTestRows.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiPrefill(null);
+                      setShowAIModal(true);
+                    }}
+                    className="px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer"
+                  >
+                    Create AI Test
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDailyFilter('ALL')}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Show All Tests
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredDailyRows.map((row) => {
+                const { paper, sourceLabel, isTask, myAttempt: mine, submitted, someoneAttempted, myAttemptedAtIso, latestAttemptAtIso, dateDisplay } = row;
+                const paused = pausedAttempts[paper.id];
+                const attemptedDateLabel = submitted
+                  ? formatDateWithTime(myAttemptedAtIso)
+                  : someoneAttempted
+                    ? formatShortDate(latestAttemptAtIso)
+                    : null;
+
+                return (
+                  <div
+                    key={paper.id}
+                    className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 hover:bg-slate-50/60 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-slate-900">{paper.title}</p>
+                        <span className="px-2 py-0.5 text-[11px] font-medium rounded-md border border-slate-200 bg-slate-50 text-slate-700">
+                          {sourceLabel}
                         </span>
-                      )}
-                      {!submitted && paused && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
-                          <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                          Paused
-                        </span>
-                      )}
+                        {isTask && (
+                          <span className="px-2 py-0.5 text-[11px] font-medium rounded-md border border-blue-200 bg-blue-50 text-[#1D4ED8]">
+                            Task
+                          </span>
+                        )}
+                        {submitted && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Done
+                          </span>
+                        )}
+                        {!submitted && paused && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
+                            <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                            Paused
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
+                        {paper.exam} · {paper.subject} · {paper.questions.length} Qs ·{' '}
+                        {formatTimer(paper.durationSeconds)} · +{paper.marking.correct} / {paper.marking.wrong}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        {isTask && dateDisplay ? `Task: ${dateDisplay}` : dateDisplay ? `Date: ${dateDisplay}` : ''}
+                        {attemptedDateLabel
+                          ? `${dateDisplay ? ' · ' : ''}${submitted ? 'Attempted' : 'Latest attempt'}: ${attemptedDateLabel}`
+                          : ''}
+                      </p>
+                      {renderMemberBadges(paper.id, paper.title, submitted)}
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-                      {paper.exam} · {paper.subject} · {paper.questions.length} Qs ·{' '}
-                      {formatTimer(paper.durationSeconds)} · +{paper.marking.correct} / {paper.marking.wrong}
-                    </p>
-                    {renderMemberBadges(paper.id, paper.title, submitted)}
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <AddTaskButton
-                      added={isTestInTasks(paper.id)}
-                      onAdd={() =>
-                        proposeTask(`Finish ${paper.title}`, paper.exam, paper.subject, {
-                          id: paper.id,
-                          title: paper.title,
-                        })
-                      }
-                      onAlreadyAdded={() =>
-                        pushToast(`"${paper.title}" is already in Tasks.`, 'info')
-                      }
-                    />
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <AddTaskButton
+                        added={isTestInTasks(paper.id)}
+                        someoneAttempted={someoneAttempted}
+                        onAdd={() =>
+                          proposeTask(`Finish ${paper.title}`, paper.exam, paper.subject, {
+                            id: paper.id,
+                            title: paper.title,
+                          })
+                        }
+                        onReadd={() => readdTestAsTask(paper)}
+                        onAlreadyAdded={() =>
+                          pushToast(`"${paper.title}" is already in Tasks.`, 'info')
+                        }
+                      />
 
-                    {submitted ? (
-                      <>
-                        <span className="text-xs font-mono tabular-nums text-emerald-700 font-medium px-1">
-                          {mine?.score} ({mine?.accuracy}%)
-                        </span>
+                      {submitted ? (
+                        <>
+                          {mine?.submitted && (
+                            <span className="text-xs font-mono tabular-nums text-emerald-700 font-medium px-1">
+                              {mine.score} ({mine.accuracy}%)
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCompareTestId(paper.id);
+                              onNavigate('compare');
+                            }}
+                            className="px-4 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                          >
+                            Results
+                          </button>
+                        </>
+                      ) : paused ? (
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedCompareTestId(paper.id);
-                            onNavigate('compare');
-                          }}
-                          className="px-4 py-2 text-xs font-medium text-slate-900 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                          onClick={() => resumePausedExam(paper.id)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-amber-600 rounded-lg hover:bg-amber-700 cursor-pointer whitespace-nowrap"
                         >
-                          Results
+                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                          Resume ({formatTimer(paused.remainingSec)})
                         </button>
-                      </>
-                    ) : paused ? (
-                      <button
-                        type="button"
-                        onClick={() => resumePausedExam(paper.id)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-amber-600 rounded-lg hover:bg-amber-700 cursor-pointer whitespace-nowrap"
-                      >
-                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                        Resume ({formatTimer(paused.remainingSec)})
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => startExam(paper)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
-                      >
-                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                        Start Test
-                      </button>
-                    )}
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => startExam(paper)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                          Start Test
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })
-          )}
+                );
+              })
+            )}
+          </div>
         </section>
       )}
 
@@ -417,7 +623,8 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   {group.papers.map((entry) => {
                     const mine = attemptsByTest[entry.id]?.[user.uid];
-                    const submitted = Boolean(mine?.submitted);
+                    const submitted = Boolean(mine?.submitted) || isMemberAttempted(entry.id, user.uid);
+                    const someoneAttempted = getAttemptedMemberIds(entry.id).length > 0;
                     const paused = pausedAttempts[entry.id];
                     const fullTitle = `${entry.exam} ${entry.subject}: ${entry.title}`;
 
@@ -439,8 +646,8 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
                             )}
                           </div>
                           <p className="text-[11px] text-slate-500 font-mono tabular-nums mt-1">
-                            {submitted
-                              ? `${mine?.score} pts · ${mine?.accuracy}%`
+                            {mine?.submitted
+                              ? `${mine.score} pts · ${mine.accuracy}%`
                               : `${entry.questionCount} Qs · ${formatTimer(entry.durationSeconds)}`}
                           </p>
                           {renderMemberBadges(entry.id, fullTitle, submitted)}
@@ -478,12 +685,14 @@ export function Tests({ onNavigate, onBack }: TestsProps) {
                           <AddTaskButton
                             compact
                             added={isTestInTasks(entry.id)}
+                            someoneAttempted={someoneAttempted}
                             onAdd={() =>
                               proposeTask(`Finish ${fullTitle}`, entry.exam, entry.subject, {
                                 id: entry.id,
                                 title: fullTitle,
                               })
                             }
+                            onReadd={() => readdTestAsTask(buildTopicPaper(entry))}
                             onAlreadyAdded={() =>
                               pushToast(`"${fullTitle}" is already in Tasks.`, 'info')
                             }

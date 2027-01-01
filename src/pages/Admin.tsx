@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -27,7 +28,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { APP_VERSION, APP_VERSION_CODE } from '../config/appVersion';
+import {
+  APP_VERSION,
+  APP_VERSION_CODE,
+  DEFAULT_APK_DOWNLOAD_URL,
+} from '../config/appVersion';
 import { useAimbook } from '../context/AimbookContext';
 import { db } from '../firebase/config';
 import { apiUrl } from '../utils/apiBase';
@@ -239,7 +244,46 @@ export function Admin({ onBack }: AdminProps) {
         const data = await res.json();
         setQuestions(data.questions || []);
         setTests(data.tests || []);
-        setSettings(data.settings || null);
+
+        // Merge Firestore platformConfig/global (when signed in as Google Admin) and always pre-fill the APK link if empty
+        let resolvedSettings: PlatformSettings | null = data.settings || null;
+        if (isGoogleAdmin) {
+          try {
+            const cfgSnap = await getDoc(doc(db, 'platformConfig', 'global'));
+            if (cfgSnap.exists()) {
+              const d = cfgSnap.data();
+              resolvedSettings = {
+                appName: String(d.appName || resolvedSettings?.appName || 'Aimbook'),
+                allowAiGeneration: d.allowAiGeneration !== false,
+                dailyAiLimitPerRoom: Number(d.dailyAiLimitPerRoom || 5),
+                defaultExamMode: d.defaultExamMode === 'CDS' ? 'CDS' : 'AFCAT',
+                maintenanceBanner: String(d.maintenanceBanner || ''),
+                appUpdate:
+                  d.appUpdate && typeof d.appUpdate === 'object'
+                    ? (d.appUpdate as PlatformSettings['appUpdate'])
+                    : resolvedSettings?.appUpdate,
+              };
+              setCloudSynced(true);
+            }
+          } catch {
+            // Fall back to server overview settings
+          }
+        }
+        if (resolvedSettings) {
+          const savedUrl = (resolvedSettings.appUpdate?.apkDownloadUrl || '').trim();
+          setSettings({
+            ...resolvedSettings,
+            appUpdate: {
+              latestVersion: resolvedSettings.appUpdate?.latestVersion || APP_VERSION,
+              latestVersionCode: resolvedSettings.appUpdate?.latestVersionCode || APP_VERSION_CODE,
+              apkDownloadUrl: savedUrl || DEFAULT_APK_DOWNLOAD_URL,
+              releaseNotes: resolvedSettings.appUpdate?.releaseNotes || '',
+              forceUpdate: Boolean(resolvedSettings.appUpdate?.forceUpdate),
+            },
+          });
+        } else {
+          setSettings(null);
+        }
 
         // Firestore announcements take priority so hidden/deleted notices never reappear from ephemeral disk
         const cloudAnns = await loadFirestoreAnnouncements();
@@ -1829,28 +1873,76 @@ export function Admin({ onBack }: AdminProps) {
               </div>
             </div>
             <div>
-              <label htmlFor="upd-url" className="block text-xs font-medium text-slate-700 mb-1">
-                Direct APK Download URL (HTTPS)
-              </label>
-              <input
-                id="upd-url"
-                type="url"
-                value={settings.appUpdate?.apkDownloadUrl || ''}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    appUpdate: {
-                      latestVersion: settings.appUpdate?.latestVersion || APP_VERSION,
-                      latestVersionCode: settings.appUpdate?.latestVersionCode || APP_VERSION_CODE,
-                      apkDownloadUrl: e.target.value,
-                      releaseNotes: settings.appUpdate?.releaseNotes || '',
-                      forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
-                    },
-                  })
-                }
-                placeholder="https://github.com/Lalithishwar/Aimbook/releases/latest/download/Aimbook.apk"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label htmlFor="upd-url" className="block text-xs font-medium text-slate-700">
+                  Direct APK Download URL (HTTPS)
+                </label>
+                {(settings.appUpdate?.apkDownloadUrl || '') !== DEFAULT_APK_DOWNLOAD_URL && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        appUpdate: {
+                          latestVersion: settings.appUpdate?.latestVersion || APP_VERSION,
+                          latestVersionCode: settings.appUpdate?.latestVersionCode || APP_VERSION_CODE,
+                          apkDownloadUrl: DEFAULT_APK_DOWNLOAD_URL,
+                          releaseNotes: settings.appUpdate?.releaseNotes || '',
+                          forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                        },
+                      })
+                    }
+                    className="text-[11px] font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                  >
+                    Use default link
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <input
+                  id="upd-url"
+                  type="url"
+                  value={settings.appUpdate?.apkDownloadUrl ?? ''}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      appUpdate: {
+                        latestVersion: settings.appUpdate?.latestVersion || APP_VERSION,
+                        latestVersionCode: settings.appUpdate?.latestVersionCode || APP_VERSION_CODE,
+                        apkDownloadUrl: e.target.value,
+                        releaseNotes: settings.appUpdate?.releaseNotes || '',
+                        forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                      },
+                    })
+                  }
+                  placeholder={DEFAULT_APK_DOWNLOAD_URL}
+                  className="w-full pl-3 pr-9 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+                {settings.appUpdate?.apkDownloadUrl && (
+                  <button
+                    type="button"
+                    aria-label="Clear APK download link"
+                    onClick={() =>
+                      setSettings({
+                        ...settings,
+                        appUpdate: {
+                          latestVersion: settings.appUpdate?.latestVersion || APP_VERSION,
+                          latestVersionCode: settings.appUpdate?.latestVersionCode || APP_VERSION_CODE,
+                          apkDownloadUrl: '',
+                          releaseNotes: settings.appUpdate?.releaseNotes || '',
+                          forceUpdate: Boolean(settings.appUpdate?.forceUpdate),
+                        },
+                      })
+                    }
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Pre-filled with your GitHub Releases link every time you open Settings. Edit or clear it anytime.
+              </p>
             </div>
             <div>
               <label htmlFor="upd-notes" className="block text-xs font-medium text-slate-700 mb-1">
